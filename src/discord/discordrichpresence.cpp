@@ -138,7 +138,7 @@ void DiscordRichPresence::SendPresenceUpdate() {
   }
 
   if (!activity_.album.isEmpty()) {
-    presence.large_image_text = tr("on ") + activity_.album;
+    presence.large_image_text = activity_.album;
   }
 
   presence.details = activity_.title;
