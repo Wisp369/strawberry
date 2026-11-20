@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2019-2022, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -27,14 +27,17 @@
 #include <QWidget>
 #include <QObject>
 #include <QHash>
+#include <QList>
 #include <QString>
 
+#include "collectionfilteroptions.h"
 #include "collectionmodel.h"
 
 class QTimer;
 class QMenu;
 class QAction;
 class QActionGroup;
+class QToolButton;
 class QKeyEvent;
 
 class GroupByDialog;
@@ -70,6 +73,8 @@ class CollectionFilterWidget : public QWidget {
 
   QMenu *menu() const { return collection_menu_; }
   void AddMenuAction(QAction *action);
+  // Adds a tool button between the search field and the options button, with the same style and icon size as the options button.
+  void AddButton(QToolButton *button);
 
   void SetSettingsGroup(const QString &group);
   void SetSettingsPrefix(const QString &prefix);
@@ -122,6 +127,7 @@ class CollectionFilterWidget : public QWidget {
   QMenu *filter_rating_menu_;
   QMenu *group_by_menu_;
   QMenu *collection_menu_;
+  QList<QToolButton*> buttons_;
   QActionGroup *group_by_group_;
   QHash<QAction*, int> filter_max_ages_;
   QHash<QAction*, float> filter_min_rating_;

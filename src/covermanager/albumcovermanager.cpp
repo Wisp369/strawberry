@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2023, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <utility>
 #include <chrono>
+#include <optional>
 #include <memory>
 
 #include <QObject>
@@ -57,6 +58,8 @@
 #include <QPushButton>
 #include <QToolButton>
 #include <QKeySequence>
+#include <QAbstractItemView>
+#include <QScrollBar>
 #include <QSettings>
 #include <QFlags>
 #include <QSize>
@@ -75,7 +78,6 @@
 #include "utilities/imageutils.h"
 #include "utilities/mimeutils.h"
 #include "utilities/screenutils.h"
-#include "widgets/forcescrollperpixel.h"
 #include "widgets/searchfield.h"
 #include "tagreader/tagreaderclient.h"
 #include "collection/collectionbackend.h"
@@ -101,6 +103,9 @@ using std::make_shared;
 
 namespace {
 constexpr char kSettingsGroup[] = "CoverManager";
+constexpr char kGeometry[] = "geometry";
+constexpr char kSplitterState[] = "splitter_state";
+constexpr char kSaveCoverType[] = "save_cover_type";
 constexpr int kThumbnailSize = 120;
 }  // namespace
 
@@ -137,6 +142,7 @@ AlbumCoverManager::AlbumCoverManager(const SharedPtr<NetworkAccessManager> netwo
       progress_bar_(new QProgressBar(this)),
       abort_progress_(new QPushButton(this)),
       jobs_(0),
+      next_cover_save_id_(0),
       all_artists_(nullptr) {
 
   ui_->setupUi(this);
@@ -165,7 +171,7 @@ AlbumCoverManager::AlbumCoverManager(const SharedPtr<NetworkAccessManager> netwo
   progress_bar_->hide();
   abort_progress_->hide();
   abort_progress_->setText(tr("Abort"));
-  QObject::connect(abort_progress_, &QPushButton::clicked, this, &AlbumCoverManager::CancelRequests);
+  QObject::connect(abort_progress_, &QPushButton::clicked, this, &AlbumCoverManager::AbortRequests);
 
   ui_->albums->setAttribute(Qt::WA_MacShowFocusRect, false);
   ui_->artists->setAttribute(Qt::WA_MacShowFocusRect, false);
@@ -242,11 +248,11 @@ void AlbumCoverManager::Init() {
   Settings s;
   s.beginGroup(kSettingsGroup);
 
-  if (s.contains("geometry")) {
-    restoreGeometry(s.value("geometry").toByteArray());
+  if (s.contains(kGeometry)) {
+    restoreGeometry(s.value(kGeometry).toByteArray());
   }
 
-  if (!s.contains("splitter_state") || !ui_->splitter->restoreState(s.value("splitter_state").toByteArray())) {
+  if (!s.contains(kSplitterState) || !ui_->splitter->restoreState(s.value(kSplitterState).toByteArray())) {
     // Sensible default size for the artists view
     ui_->splitter->setSizes(QList<int>() << 200 << width() - 200);
   }
@@ -257,7 +263,8 @@ void AlbumCoverManager::Init() {
 
   cover_searcher_->Init(cover_fetcher_);
 
-  new ForceScrollPerPixel(ui_->albums, this);
+  ui_->albums->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+  ui_->albums->verticalScrollBar()->setSingleStep(20);
 
 }
 
@@ -302,11 +309,11 @@ void AlbumCoverManager::LoadGeometry() {
 
   Settings s;
   s.beginGroup(kSettingsGroup);
-  if (s.contains("geometry"_L1)) {
-    restoreGeometry(s.value("geometry").toByteArray());
+  if (s.contains(kGeometry)) {
+    restoreGeometry(s.value(kGeometry).toByteArray());
   }
-  if (s.contains("splitter_state"_L1)) {
-    ui_->splitter->restoreState(s.value("splitter_state").toByteArray());
+  if (s.contains(kSplitterState)) {
+    ui_->splitter->restoreState(s.value(kSplitterState).toByteArray());
   }
   else {
     // Sensible default size for the artists view
@@ -323,9 +330,9 @@ void AlbumCoverManager::SaveSettings() {
 
   Settings s;
   s.beginGroup(kSettingsGroup);
-  s.setValue("geometry", saveGeometry());
-  s.setValue("splitter_state", ui_->splitter->saveState());
-  s.setValue("save_cover_type", static_cast<int>(album_cover_choice_controller_->get_save_album_cover_type()));
+  s.setValue(kGeometry, saveGeometry());
+  s.setValue(kSplitterState, ui_->splitter->saveState());
+  s.setValue(kSaveCoverType, static_cast<int>(album_cover_choice_controller_->get_save_album_cover_type()));
   s.endGroup();
 
 }
@@ -335,7 +342,16 @@ void AlbumCoverManager::CancelRequests() {
   albumcover_loader_->CancelTasks(QSet<quint64>(cover_loading_tasks_.keyBegin(), cover_loading_tasks_.keyEnd()));
   cover_loading_pending_.clear();
   cover_loading_tasks_.clear();
-  cover_save_tasks_.clear();
+  // The covers being saved are still saved, and the collection is updated, but the albums are cleared.
+  for (CoverSave &cover_save : cover_saves_) {
+    cover_save.album_item = nullptr;
+  }
+
+  AbortRequests();
+
+}
+
+void AlbumCoverManager::AbortRequests() {
 
   cover_exporter_->Cancel();
 
@@ -478,8 +494,31 @@ void AlbumCoverManager::LoadAlbumCoverAsync(AlbumItem *album_item) {
   cover_options.types = cover_types_;
   cover_options.desired_scaled_size = QSize(kThumbnailSize, kThumbnailSize);
   cover_options.device_pixel_ratio = devicePixelRatioF();
+  CancelAlbumCoverLoading(album_item);
+  album_item->setData(Role_CoverLoaded, false);
   quint64 cover_load_id = albumcover_loader_->LoadImageAsync(cover_options, album_item->data(Role_ArtEmbedded).toBool(), album_item->data(Role_ArtAutomatic).toUrl(), album_item->data(Role_ArtManual).toUrl(), album_item->data(Role_ArtUnset).toBool(), album_item->urls.constFirst());
   cover_loading_tasks_.insert(cover_load_id, album_item);
+
+}
+
+void AlbumCoverManager::CancelAlbumCoverLoading(AlbumItem *album_item) {
+
+  cover_loading_pending_.removeAll(album_item);
+
+  QSet<quint64> ids;
+  for (QMap<quint64, AlbumItem*>::iterator it = cover_loading_tasks_.begin(); it != cover_loading_tasks_.end();) {
+    if (it.value() == album_item) {
+      ids << it.key();
+      it = cover_loading_tasks_.erase(it);
+    }
+    else {
+      ++it;
+    }
+  }
+
+  if (!ids.isEmpty()) {
+    albumcover_loader_->CancelTasks(ids);
+  }
 
 }
 
@@ -488,6 +527,7 @@ void AlbumCoverManager::AlbumCoverLoaded(const quint64 id, const AlbumCoverLoade
   if (!cover_loading_tasks_.contains(id)) return;
 
   AlbumItem *album_item = cover_loading_tasks_.take(id);
+  album_item->setData(Role_CoverLoaded, true);
 
   if (!result.success || result.image_scaled.isNull() || result.type == AlbumCoverLoaderResult::Type::Unset) {
     album_item->setIcon(icon_nocover_item_);
@@ -564,6 +604,8 @@ bool AlbumCoverManager::ShouldHide(const AlbumItem &album_item, const QString &f
 
 void AlbumCoverManager::FetchAlbumCovers() {
 
+  StartFetching();
+
   for (int i = 0; i < ui_->albums->count(); ++i) {
     AlbumItem *album_item = static_cast<AlbumItem*>(ui_->albums->item(i));
     if (album_item->isHidden()) continue;
@@ -579,8 +621,17 @@ void AlbumCoverManager::FetchAlbumCovers() {
   progress_bar_->setMaximum(jobs_);
   progress_bar_->show();
   abort_progress_->show();
-  fetch_statistics_ = CoverSearchStatistics();
   UpdateStatusText();
+
+}
+
+void AlbumCoverManager::StartFetching() {
+
+  // The covers fetched before were finished or aborted, so the count and the statistics start from the beginning, otherwise the covers are added to the covers being fetched.
+  if (cover_fetching_tasks_.isEmpty()) {
+    jobs_ = 0;
+    fetch_statistics_ = CoverSearchStatistics();
+  }
 
 }
 
@@ -719,6 +770,8 @@ void AlbumCoverManager::ShowCover() {
 
 void AlbumCoverManager::FetchSingleCover() {
 
+  StartFetching();
+
   for (QListWidgetItem *list_widget_item : std::as_const(context_menu_items_)) {
     AlbumItem *album_item = static_cast<AlbumItem*>(list_widget_item);
     quint64 id = cover_fetcher_->FetchAlbumCover(album_item->data(Role_AlbumArtist).toString(), album_item->data(Role_Album).toString(), QString(), false);
@@ -825,50 +878,49 @@ void AlbumCoverManager::SearchForCover() {
 
 }
 
+bool AlbumCoverManager::SaveEmbeddedCover(const AlbumItem *album_item) const {
+
+  // Covers can't be embedded in all file types, and not in songs from CUE sheets.
+  return album_cover_choice_controller_->get_save_album_cover_type() == CoverOptions::CoverType::Embedded &&
+         Song::save_embedded_cover_supported(static_cast<Song::FileType>(album_item->data(Role_Filetype).toInt())) &&
+         album_item->data(Role_CuePath).toString().isEmpty();
+
+}
+
 void AlbumCoverManager::SaveImageToAlbums(Song *song, const AlbumCoverImageResult &result) {
 
-  QUrl cover_url = result.cover_url;
-  switch (album_cover_choice_controller_->get_save_album_cover_type()) {
-    case CoverOptions::CoverType::Cache:
-    case CoverOptions::CoverType::Album:
-      if (cover_url.isEmpty() || !cover_url.isValid() || !cover_url.isLocalFile()) {
-        cover_url = album_cover_choice_controller_->SaveCoverToFileAutomatic(song, result);
-      }
-      break;
-    case CoverOptions::CoverType::Embedded:
-      cover_url.clear();
-      break;
+  const bool save_embedded = album_cover_choice_controller_->get_save_album_cover_type() == CoverOptions::CoverType::Embedded;
+
+  QUrl cover_url;
+  if (!save_embedded) {
+    cover_url = result.cover_url;
+    if (cover_url.isEmpty() || !cover_url.isValid() || !cover_url.isLocalFile()) {
+      cover_url = album_cover_choice_controller_->SaveCoverToFileAutomatic(song, result);
+    }
+    // Saving the cover failed, keep the existing covers instead of clearing them.
+    if (cover_url.isEmpty()) return;
   }
 
   // Force the found cover on all of the selected items
-  QList<QUrl> urls;
-  QList<AlbumItem*> album_items;
   for (QListWidgetItem *list_widget_item : std::as_const(context_menu_items_)) {
     AlbumItem *album_item = static_cast<AlbumItem*>(list_widget_item);
-    switch (album_cover_choice_controller_->get_save_album_cover_type()) {
-      case CoverOptions::CoverType::Cache:
-      case CoverOptions::CoverType::Album:{
-        Song current_song = AlbumItemAsSong(album_item);
-        album_cover_choice_controller_->SaveArtManualToSong(&current_song, cover_url);
-        UpdateCoverInList(album_item, cover_url);
-        break;
-      }
-      case CoverOptions::CoverType::Embedded:{
-        for (const QUrl &url : std::as_const(album_item->urls)) {
-          const bool art_embedded = !result.image_data.isEmpty();
-          TagReaderReplyPtr reply = tagreader_client_->SaveCoverAsync(url.toLocalFile(), SaveTagCoverData(result.image_data, result.mime_type));
-          SharedPtr<QMetaObject::Connection> connection = make_shared<QMetaObject::Connection>();
-          *connection = QObject::connect(&*reply, &TagReaderReply::Finished, this, [this, reply, album_item, url, art_embedded, connection]() {
-            SaveEmbeddedCoverFinished(reply, album_item, url, art_embedded);
-            QObject::disconnect(*connection);
-          });
-          cover_save_tasks_.insert(album_item, url);
-        }
-        urls << album_item->urls;
-        album_items << album_item;
-        break;
-      }
+    if (SaveEmbeddedCover(album_item)) {
+      SaveEmbeddedCoverToFiles(album_item, SaveTagCoverData(result.image_data, result.mime_type), !result.image_data.isEmpty());
+      continue;
     }
+    Song current_song = AlbumItemAsSong(album_item);
+    QUrl album_cover_url = cover_url;
+    // The cover can't be embedded for this album, it's saved to a file for the album instead, like when saving a cover for a song from the player.
+    if (save_embedded) {
+      album_cover_url = result.cover_url.isValid() && result.cover_url.isLocalFile() ? result.cover_url : album_cover_choice_controller_->SaveCoverToFileAutomatic(&current_song, result);
+      if (album_cover_url.isEmpty()) continue;
+      // An embedded cover already in the files is shown before the cover file, and it can't be replaced, so it's no longer used, like when clearing the cover, without changing the files.
+      // The album item only has the embedded cover state of its first file, so this is done for all the files, and only for the files of this album, a copy of the album in another file type is listed as another album, and its embedded cover is still used.
+      album_item->setData(Role_ArtEmbedded, false);
+      album_cover_choice_controller_->SaveArtEmbeddedToSong(&current_song, false, album_item->urls);
+    }
+    album_cover_choice_controller_->SaveArtManualToSong(&current_song, album_cover_url);
+    UpdateCoverInList(album_item, album_cover_url);
   }
 
 }
@@ -880,6 +932,9 @@ void AlbumCoverManager::UnsetCover() {
   // Force the 'none' cover on all of the selected items
   for (QListWidgetItem *list_widget_item : std::as_const(context_menu_items_)) {
     AlbumItem *album_item = static_cast<AlbumItem*>(list_widget_item);
+    // The thumbnail of the removed cover could still be loading.
+    CancelAlbumCoverLoading(album_item);
+    album_item->setData(Role_CoverLoaded, true);
     album_item->setIcon(icon_nocover_item_);
     album_item->setData(Role_ArtEmbedded, false);
     album_item->setData(Role_ArtManual, QUrl());
@@ -890,6 +945,8 @@ void AlbumCoverManager::UnsetCover() {
     album_cover_choice_controller_->UnsetAlbumCoverForSong(&current_song);
   }
 
+  UpdateFilter();
+
 }
 
 void AlbumCoverManager::ClearCover() {
@@ -899,6 +956,9 @@ void AlbumCoverManager::ClearCover() {
   // Force the 'none' cover on all of the selected items
   for (QListWidgetItem *list_widget_item : std::as_const(context_menu_items_)) {
     AlbumItem *album_item = static_cast<AlbumItem*>(list_widget_item);
+    // The thumbnail of the removed cover could still be loading.
+    CancelAlbumCoverLoading(album_item);
+    album_item->setData(Role_CoverLoaded, true);
     album_item->setIcon(icon_nocover_item_);
     album_item->setData(Role_ArtEmbedded, false);
     album_item->setData(Role_ArtAutomatic, QUrl());
@@ -909,19 +969,55 @@ void AlbumCoverManager::ClearCover() {
     album_cover_choice_controller_->ClearAlbumCoverForSong(&current_song);
   }
 
+  UpdateFilter();
+
 }
 
 void AlbumCoverManager::DeleteCover() {
 
-  for (QListWidgetItem *list_widget_item : std::as_const(context_menu_items_)) {
-    AlbumItem *album_item = static_cast<AlbumItem*>(list_widget_item);
-    Song song = AlbumItemAsSong(album_item);
-    album_cover_choice_controller_->DeleteCover(&song);
+  const QList<QListWidgetItem*> list_widget_items = context_menu_items_;
+  SongList songs;
+  std::optional<ConfirmedCoverFiles> confirmed_files;
+  Q_FOREVER {
+    songs.clear();
+    for (QListWidgetItem *list_widget_item : list_widget_items) {
+      songs << AlbumItemAsSong(static_cast<AlbumItem*>(list_widget_item));
+    }
+    // Ask once for all the albums, the cover files can be the user's own images.
+    confirmed_files = album_cover_choice_controller_->ConfirmDeleteCover(songs);
+    if (!confirmed_files) return;
+    // The albums are cleared when another artist is selected.
+    if (context_menu_items_ != list_widget_items) return;
+    // The covers can change while the user is asked, like when a fetched cover is saved, then the user is asked again about the new covers.
+    // Skipping only the changed albums is not enough, since an album can change to the cover of another album, which would then be deleted.
+    bool covers_changed = false;
+    for (qsizetype i = 0; i < list_widget_items.count(); ++i) {
+      if (!AlbumItemAsSong(static_cast<AlbumItem*>(list_widget_items.value(i))).IsArtEqual(songs.at(i))) {
+        covers_changed = true;
+        break;
+      }
+    }
+    if (!covers_changed) break;
+  }
+
+  // Albums can share a cover file, so none of the covers are deleted when a cover file of one of the albums changed.
+  if (!album_cover_choice_controller_->CanDeleteCovers(songs, *confirmed_files)) return;
+
+  for (qsizetype i = 0; i < list_widget_items.count(); ++i) {
+    AlbumItem *album_item = static_cast<AlbumItem*>(list_widget_items.value(i));
+    Song song = songs.at(i);
+    // The album keeps the cover when a cover file changed since the user was asked, or deleting it failed.
+    if (!album_cover_choice_controller_->DeleteCover(&song, false, *confirmed_files)) continue;
+    // The thumbnail of the removed cover could still be loading.
+    CancelAlbumCoverLoading(album_item);
+    album_item->setData(Role_CoverLoaded, true);
     album_item->setIcon(icon_nocover_item_);
     album_item->setData(Role_ArtEmbedded, false);
     album_item->setData(Role_ArtManual, QUrl());
     album_item->setData(Role_ArtAutomatic, QUrl());
   }
+
+  UpdateFilter();
 
 }
 
@@ -1002,20 +1098,11 @@ void AlbumCoverManager::LoadSelectedToPlaylist() {
 void AlbumCoverManager::SaveAndSetCover(AlbumItem *album_item, const AlbumCoverImageResult &result) {
 
   const QList<QUrl> &urls = album_item->urls;
-  const Song::FileType filetype = static_cast<Song::FileType>(album_item->data(Role_Filetype).toInt());
-  const bool has_cue = !album_item->data(Role_CuePath).toString().isEmpty();
 
-  if (album_cover_choice_controller_->get_save_album_cover_type() == CoverOptions::CoverType::Embedded && Song::save_embedded_cover_supported(filetype) && !has_cue) {
-    for (const QUrl &url : urls) {
-      const bool art_embedded = !result.image_data.isEmpty();
-      TagReaderReplyPtr reply = tagreader_client_->SaveCoverAsync(url.toLocalFile(), SaveTagCoverData(result.cover_url.isValid() ? result.cover_url.toLocalFile() : QString(), result.image_data, result.mime_type));
-      SharedPtr<QMetaObject::Connection> connection = std::make_shared<QMetaObject::Connection>();
-      *connection = QObject::connect(&*reply, &TagReaderReply::Finished, this, [this, reply, album_item, url, art_embedded, connection]() {
-        SaveEmbeddedCoverFinished(reply, album_item, url, art_embedded);
-        QObject::disconnect(*connection);
-      });
-      cover_save_tasks_.insert(album_item, url);
-    }
+  if (SaveEmbeddedCover(album_item)) {
+    // The cover is embedded from the cover file or from the image data.
+    const bool art_embedded = (result.cover_url.isValid() && result.cover_url.isLocalFile()) || !result.image_data.isEmpty();
+    SaveEmbeddedCoverToFiles(album_item, SaveTagCoverData(result.cover_url.isValid() ? result.cover_url.toLocalFile() : QString(), result.image_data, result.mime_type), art_embedded);
   }
   else {
     const QString albumartist = album_item->data(Role_AlbumArtist).toString();
@@ -1103,28 +1190,94 @@ void AlbumCoverManager::UpdateExportStatus(const int exported, const int skipped
 }
 
 bool AlbumCoverManager::ItemHasCover(const AlbumItem &album_item) const {
+
+  // The thumbnails are loaded in the background, until then the items show no cover, then albums with covers would be handled as albums without covers, like when fetching the missing covers, which replaces the covers.
+  // The cover types are checked in the same order as when loading the thumbnail, an album without a cover is only handled as unset when that type is used before the other types.
+  if (!album_item.data(Role_CoverLoaded).toBool()) {
+    for (const AlbumCoverLoaderOptions::Type cover_type : std::as_const(cover_types_)) {
+      switch (cover_type) {
+        case AlbumCoverLoaderOptions::Type::Embedded:
+          if (album_item.data(Role_ArtEmbedded).toBool()) return true;
+          break;
+        case AlbumCoverLoaderOptions::Type::Automatic:
+          if (album_item.data(Role_ArtAutomatic).toUrl().isValid()) return true;
+          break;
+        case AlbumCoverLoaderOptions::Type::Manual:
+          if (album_item.data(Role_ArtManual).toUrl().isValid()) return true;
+          break;
+        case AlbumCoverLoaderOptions::Type::Unset:
+          if (album_item.data(Role_ArtUnset).toBool()) return false;
+          break;
+      }
+    }
+    return false;
+  }
+
+  // A cover which couldn't be loaded, like a cover file which was deleted, is missing.
   return album_item.icon().cacheKey() != icon_nocover_item_.cacheKey();
+
 }
 
-void AlbumCoverManager::SaveEmbeddedCoverFinished(TagReaderReplyPtr reply, AlbumItem *album_item, const QUrl &url, const bool art_embedded) {
+quint64 AlbumCoverManager::AddCoverSave(AlbumItem *album_item, const bool art_embedded) {
 
-  if (cover_save_tasks_.contains(album_item, url)) {
-    cover_save_tasks_.remove(album_item, url);
+  const quint64 id = ++next_cover_save_id_;
+  CoverSave &cover_save = cover_saves_[id];
+  cover_save.album_item = album_item;
+  cover_save.song = AlbumItemAsSong(album_item);
+  cover_save.art_embedded = art_embedded;
+  cover_save.pending_urls = album_item->urls;
+
+  return id;
+
+}
+
+void AlbumCoverManager::SaveEmbeddedCoverToFiles(AlbumItem *album_item, const SaveTagCoverData &save_tag_cover_data, const bool art_embedded) {
+
+  const quint64 id = AddCoverSave(album_item, art_embedded);
+  const QList<QUrl> urls = album_item->urls;
+  for (const QUrl &url : urls) {
+    TagReaderReplyPtr reply = tagreader_client_->SaveCoverAsync(url.toLocalFile(), save_tag_cover_data);
+    SharedPtr<QMetaObject::Connection> connection = make_shared<QMetaObject::Connection>();
+    *connection = QObject::connect(&*reply, &TagReaderReply::Finished, this, [this, reply, id, url, connection]() {
+      SaveEmbeddedCoverFinished(reply, id, url);
+      QObject::disconnect(*connection);
+    });
   }
 
-  if (!reply->success()) {
+}
+
+void AlbumCoverManager::SaveEmbeddedCoverFinished(TagReaderReplyPtr reply, const quint64 id, const QUrl &url) {
+
+  const QHash<quint64, CoverSave>::iterator it = cover_saves_.find(id);
+  if (it == cover_saves_.end()) return;
+  CoverSave &cover_save = it.value();
+
+  // Only remove this save, the same file can be listed more than once.
+  cover_save.pending_urls.removeOne(url);
+
+  if (reply->success()) {
+    if (!cover_save.saved_urls.contains(url)) {
+      cover_save.saved_urls << url;
+    }
+  }
+  else {
     Q_EMIT Error(tr("Could not save cover to file %1.").arg(url.toLocalFile()));
-    return;
   }
 
-  if (cover_save_tasks_.contains(album_item)) {
-    return;
-  }
+  // The result is applied when all the files were saved, for the files the cover was saved to.
+  if (!cover_save.pending_urls.isEmpty()) return;
+  const CoverSave finished_cover_save = cover_saves_.take(id);
+  if (finished_cover_save.saved_urls.isEmpty()) return;
 
-  album_item->setData(Role_ArtEmbedded, true);
-  album_item->setData(Role_ArtUnset, false);
-  Song song = AlbumItemAsSong(album_item);
-  album_cover_choice_controller_->SaveArtEmbeddedToSong(&song, art_embedded);
+  Song song = finished_cover_save.song;
+  album_cover_choice_controller_->SaveArtEmbeddedToSong(&song, finished_cover_save.art_embedded, finished_cover_save.saved_urls);
+
+  AlbumItem *album_item = finished_cover_save.album_item;
+  if (!album_item) return;
+  album_item->setData(Role_ArtEmbedded, finished_cover_save.art_embedded);
+  if (finished_cover_save.art_embedded) {
+    album_item->setData(Role_ArtUnset, false);
+  }
   LoadAlbumCoverAsync(album_item);
 
 }

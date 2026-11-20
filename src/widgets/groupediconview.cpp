@@ -42,6 +42,7 @@
 #include <QStyleOption>
 #include <QFlags>
 #include <QtEvents>
+#include <QScopedValueRollback>
 
 #include "core/multisortfilterproxy.h"
 #include "groupediconview.h"
@@ -61,7 +62,8 @@ GroupedIconView::GroupedIconView(QWidget *parent)
       header_spacing_(10),
       header_indent_(5),
       item_indent_(10),
-      header_text_(u"%1"_s) {
+      header_text_(u"%1"_s),
+      laying_out_items_(false) {
 
   setFlow(LeftToRight);
   setViewMode(IconMode);
@@ -78,6 +80,46 @@ GroupedIconView::GroupedIconView(QWidget *parent)
 
 void GroupedIconView::AddSortSpec(const int role, const Qt::SortOrder order) {
   proxy_model_->AddSortSpec(role, order);
+}
+
+void GroupedIconView::set_header_spacing(const int value) {
+
+  if (header_spacing_ == value) return;
+
+  header_spacing_ = value;
+
+  Q_EMIT HeaderSpacingChanged(header_spacing_);
+
+}
+
+void GroupedIconView::set_header_indent(const int value) {
+
+  if (header_indent_ == value) return;
+
+  header_indent_ = value;
+
+  Q_EMIT HeaderIndentChanged(header_indent_);
+
+}
+
+void GroupedIconView::set_item_indent(const int value) {
+
+  if (item_indent_ == value) return;
+
+  item_indent_ = value;
+
+  Q_EMIT ItemIndentChanged(item_indent_);
+
+}
+
+void GroupedIconView::set_header_text(const QString &value) {
+
+  if (header_text_ == value) return;
+
+  header_text_ = value;
+
+  Q_EMIT HeaderTextChanged(header_text_);
+
 }
 
 void GroupedIconView::setModel(QAbstractItemModel *model) {
@@ -129,6 +171,15 @@ void GroupedIconView::resizeEvent(QResizeEvent *e) {
   LayoutItems();
 }
 
+void GroupedIconView::doItemsLayout() {
+
+  // The positions of the items and the headers are kept for each row, they are updated after the list view updated the size of the items, like after rows were removed.
+  // While the rows are removed, the list view doesn't have the size of the items.
+  QListView::doItemsLayout();
+  LayoutItems();
+
+}
+
 void GroupedIconView::rowsInserted(const QModelIndex &parent, int start, int end) {
   QListView::rowsInserted(parent, start, end);
   LayoutItems();
@@ -148,6 +199,13 @@ void GroupedIconView::LayoutItems() {
   if (!model()) {
     return;
   }
+
+  // Getting the size of an item updates the layout of the list view when it's pending, which calls this again from doItemsLayout().
+  // The positions are updated here after that with the updated sizes, so they're not added twice.
+  if (laying_out_items_) {
+    return;
+  }
+  const QScopedValueRollback<bool> laying_out_items(laying_out_items_, true);
 
   const int count = model()->rowCount();
 
@@ -346,7 +404,8 @@ QList<QModelIndex> GroupedIconView::IntersectingItems(const QRect rect) const {
   const int count = static_cast<int>(visual_rects_.count());
   for (int i = 0; i < count; ++i) {
     if (rect.intersects(visual_rects_[i])) {
-      ret.append(model()->index(i, 0));
+      const QModelIndex index = model()->index(i, 0);
+      if (index.isValid()) ret.append(index);
     }
   }
 
@@ -359,7 +418,9 @@ QRegion GroupedIconView::visualRegionForSelection(const QItemSelection &selectio
   QRegion ret;
   const QModelIndexList indexes = selection.indexes();
   for (const QModelIndex &idx : indexes) {
-    ret += visual_rects_[idx.row()];
+    if (idx.row() >= 0 && idx.row() < visual_rects_.count()) {
+      ret += visual_rects_[idx.row()];
+    }
   }
   return ret;
 
@@ -391,11 +452,13 @@ QModelIndex GroupedIconView::moveCursor(CursorAction action, const Qt::KeyboardM
     case MoveEnd:   ret = model()->rowCount() - 1; break;
   }
 
-  return model()->index(qBound(0, ret, model()->rowCount()), 0);
+  return model()->index(qBound(0, ret, model()->rowCount() - 1), 0);
 
 }
 
 int GroupedIconView::IndexAboveOrBelow(int index, const int d) const {
+
+  if (index < 0 || index >= visual_rects_.count()) return index;
 
   const QRect orig_rect(visual_rects_[index]);
 

@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2019, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -19,25 +19,55 @@
  *
  */
 
+#include <algorithm>
 #include <memory>
 
 #include "gtest_include.h"
 
 #include <QMap>
 #include <QString>
+#include <QDateTime>
+#include <QStringList>
 #include <QUrl>
 #include <QThread>
 #include <QSignalSpy>
+#include <QColor>
+#include <QGuiApplication>
+#include <QImage>
+#include <QPixmap>
+#include <QPixmapCache>
+#include <QNetworkDiskCache>
+#include <QNetworkCacheMetaData>
+#include <QScopeGuard>
+#include <QHash>
+#include <QSet>
+#include <QTimer>
+#include <QEventLoop>
+#include <QElapsedTimer>
+#include <QCoreApplication>
+#include <QPersistentModelIndex>
+#include <QItemSelectionModel>
+#include <QScrollBar>
+#include <QTreeView>
+#include <QTemporaryDir>
+#include <QThreadPool>
+#include <QRecursiveMutex>
 #include <QtDebug>
 
 #include "includes/scoped_ptr.h"
 #include "includes/shared_ptr.h"
 #include "core/logging.h"
+#include "core/database.h"
 #include "core/memorydatabase.h"
-#include "collection/collectionlibrary.h"
+#include "collection/collectionmanager.h"
 #include "collection/collectionbackend.h"
 #include "collection/collectionmodel.h"
 #include "collection/collectionfilter.h"
+#include "core/settings.h"
+#include "constants/collectionsettings.h"
+#include "covermanager/albumcoverloader.h"
+#include "tagreader/tagreaderclient.h"
+#include "collection/collectiontreeview.h"
 
 using namespace Qt::Literals::StringLiterals;
 using std::make_unique;
@@ -47,15 +77,29 @@ using std::make_shared;
 
 namespace {
 
+// Makes the collection model of the view settable, it's set by the subclasses of the view.
+class TestCollectionTreeView : public CollectionTreeView {
+ public:
+  explicit TestCollectionTreeView(CollectionModel *collection_model) {
+    SetCollectionModel(collection_model);
+    setModel(collection_model->filter());
+  }
+
+ protected:
+  QString EmptyTitleText() const override { return QString(); }
+  QString EmptyText() const override { return QString(); }
+  void EmptyClicked() override {}
+};
+
 class CollectionModelTest : public ::testing::Test {
  public:
-  CollectionModelTest() : collection_filter_(nullptr), added_dir_(false) {}
+  CollectionModelTest() : collection_filter_(nullptr), added_dir_(false), song_number_(0) {}
 
  protected:
   void SetUp() override {
     database_ = make_shared<MemoryDatabase>(nullptr);
     backend_ = make_shared<CollectionBackend>();
-    backend_->Init(database_, nullptr, Song::Source::Collection, QLatin1String(CollectionLibrary::kSongsTable), QLatin1String(CollectionLibrary::kDirsTable), QLatin1String(CollectionLibrary::kSubdirsTable));
+    backend_->Init(database_, nullptr, Song::Source::Collection, QLatin1String(CollectionManager::kSongsTable), QLatin1String(CollectionManager::kDirsTable), QLatin1String(CollectionManager::kSubdirsTable));
     model_ = make_unique<CollectionModel>(backend_, nullptr);
     collection_filter_ = model_->filter();
 
@@ -63,11 +107,50 @@ class CollectionModelTest : public ::testing::Test {
 
   }
 
+  void TearDown() override {
+
+    // Database doesn't close its connection when deleted, unlike MemoryDatabase, so close it, also after a failed assertion, otherwise the database file stays open.
+    model_.reset();
+    backend_.reset();
+    if (database_) {
+      database_->Close();
+      database_.reset();
+    }
+
+  }
+
+  // Waits until the model was reset the given number of times, since the update timer is not active while the songs are loaded, so Drain() can return before they are added.
+  // Each reload resets the model twice, when it starts and when the songs are loaded.
+  static bool WaitForResets(QSignalSpy *spy, const int count, const int timeout_ms = 60000) {
+    QElapsedTimer timer;
+    timer.start();
+    while (spy->count() < count) {
+      if (timer.elapsed() > timeout_ms) return false;
+      spy->wait(100);
+    }
+    return true;
+  }
+
+  // Uses a database file instead of the memory database, since the songs are loaded in another thread, which has its own connection, and a memory database is not shared between connections.
+  void UseDatabaseFile() {
+    ASSERT_TRUE(temp_dir_.isValid());
+    // Delete the memory database before creating the new one, since deleting a database logs all connections which are still open, also the ones of the new database.
+    model_.reset();
+    backend_.reset();
+    database_.reset();
+    database_ = make_shared<Database>(nullptr, nullptr, temp_dir_.filePath(u"strawberry.db"_s));
+    backend_ = make_shared<CollectionBackend>();
+    backend_->Init(database_, nullptr, Song::Source::Collection, QLatin1String(CollectionManager::kSongsTable), QLatin1String(CollectionManager::kDirsTable), QLatin1String(CollectionManager::kSubdirsTable));
+    model_ = make_unique<CollectionModel>(backend_, nullptr);
+    collection_filter_ = model_->filter();
+    added_dir_ = false;
+  }
+
   Song AddSong(Song &song) {
     song.set_directory_id(1);
     if (song.mtime() == 0) song.set_mtime(1);
     if (song.ctime() == 0) song.set_ctime(1);
-    if (song.url().isEmpty()) song.set_url(QUrl(u"file:///tmp/foo"_s));
+    if (song.url().isEmpty()) song.set_url(QUrl(QStringLiteral("file:///tmp/foo%1").arg(++song_number_)));
     if (song.filesize() == -1) song.set_filesize(1);
 
     if (!added_dir_) {
@@ -91,12 +174,95 @@ class CollectionModelTest : public ::testing::Test {
     return AddSong(song);
   }
 
-  SharedPtr<Database> database_;  // NOLINT(cppcoreguidelines-non-private-member-variables-in-classes)
-  SharedPtr<CollectionBackend> backend_;  // NOLINT(cppcoreguidelines-non-private-member-variables-in-classes)
-  ScopedPtr<CollectionModel> model_;  // NOLINT(cppcoreguidelines-non-private-member-variables-in-classes)
-  CollectionFilter *collection_filter_;  // NOLINT(cppcoreguidelines-non-private-member-variables-in-classes)
+  // Build n distinct songs spread over a few artists/albums, all tagged so different batches don't collide.
+  SongList MakeSongs(const int n, const QString &tag) {
+    SongList songs;
+    songs.reserve(n);
+    for (int i = 0; i < n; ++i) {
+      const QString num = QString::number(i);
+      const QString artist = tag + u"_artist_"_s + QString::number(i % 50);
+      Song song;
+      song.Init(tag + u"_title_"_s + num, artist, tag + u"_album_"_s + QString::number(i % 200), 123);
+      song.set_albumartist(artist);
+      song.set_directory_id(1);
+      song.set_mtime(1);
+      song.set_ctime(1);
+      song.set_url(QUrl(u"file:///tmp/"_s + tag + u'_' + num + u".flac"_s));
+      song.set_filesize(1);
+      songs << song;  // clazy:exclude=reserve-candidates
+    }
+    return songs;
+  }
 
-  bool added_dir_;  // NOLINT(cppcoreguidelines-non-private-member-variables-in-classes)
+  static Song MakeSongWithId(const int id, const QString &artist, const QString &album) {
+    Song song;
+    song.Init(u"Title"_s, artist, album, 123);
+    song.set_id(id);
+    song.set_url(QUrl(u"file:///tmp/song"_s + QString::number(id)));
+    return song;
+  }
+
+  static Song MakeSongForDirectory(const QString &title, const QString &artist, const QString &album, const QString &filename) {
+    Song song;
+    song.Init(title, artist, album, 1);
+    song.set_directory_id(1);
+    song.set_mtime(1);
+    song.set_ctime(1);
+    song.set_url(QUrl(u"file:///tmp/"_s + filename));
+    song.set_filesize(1);
+    return song;
+  }
+
+  // The songs shown by the filter.
+  SongList VisibleSongs(const QModelIndex &parent = QModelIndex()) const {
+    SongList songs;
+    for (int row = 0; row < collection_filter_->rowCount(parent); ++row) {
+      const QModelIndex idx = collection_filter_->index(row, 0, parent);
+      const CollectionItem *item = model_->IndexToItem(collection_filter_->mapToSource(idx));
+      if (item->type == CollectionItem::Type::Song) {
+        songs << item->metadata;
+      }
+      else {
+        songs << VisibleSongs(idx);
+      }
+    }
+    return songs;
+  }
+
+  CollectionItem *ItemForSongId(const int id) {
+    const QList<CollectionItem*> nodes = model_->song_nodes();
+    for (CollectionItem *node : nodes) {
+      if (node->metadata.id() == id) return node;
+    }
+    return nullptr;
+  }
+
+  // Pump the event loop until the model's update timer has been continuously idle for a stretch.
+  // The idle window must outlast the gap a Reset's async SQL reload leaves before it re-arms the timer, or we'd stop mid-reload.
+  void Drain(const int max_ms = 60000) {
+    QTimer *timer = model_->findChild<QTimer*>(QString(), Qt::FindDirectChildrenOnly);
+    QElapsedTimer total;
+    total.start();
+    QElapsedTimer idle;
+    idle.start();
+    while (total.elapsed() < max_ms) {
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+      if (timer && timer->isActive()) {
+        idle.restart();
+        continue;
+      }
+      if (idle.elapsed() >= 250) break;
+    }
+  }
+
+  QTemporaryDir temp_dir_;
+  SharedPtr<Database> database_;
+  SharedPtr<CollectionBackend> backend_;
+  ScopedPtr<CollectionModel> model_;
+  CollectionFilter *collection_filter_;
+
+  bool added_dir_;
+  int song_number_;
 };
 
 TEST_F(CollectionModelTest, Initialization) {
@@ -256,8 +422,9 @@ TEST_F(CollectionModelTest, RemoveSongs) {
   backend_->DeleteSongs(SongList() << one << two);
   loop.exec();
 
-  ASSERT_EQ(2, spy_preremove.count());
-  ASSERT_EQ(2, spy_remove.count());
+  // Title 1 and Title 2 occupy contiguous rows 0 and 1, so RemoveSiblingNodes collapses them into a single beginRemoveRows/endRemoveRows pair.
+  ASSERT_EQ(1, spy_preremove.count());
+  ASSERT_EQ(1, spy_remove.count());
   ASSERT_EQ(0, spy_reset.count());
 
   artist_index = model_->index(1, 0, QModelIndex());
@@ -316,6 +483,988 @@ TEST_F(CollectionModelTest, RemoveEmptyArtists) {
 
   // Everything should be gone - even the artist header
   ASSERT_EQ(0, model_->rowCount(QModelIndex()));
+
+}
+
+// A batch at/above the bulk threshold collapses into a layout change and emits neither per-row insert signals nor a model reset, while still producing the correct tree.
+TEST_F(CollectionModelTest, BulkUpdateSuppressesPerRowSignals) {
+
+  AddSong(u"seed"_s, u"seed"_s, u"seed"_s, 1);  // drains the ctor reset, adds the dir
+
+  const int n = 2000;  // >= kBulkUpdateSongThreshold
+  const SongList songs = MakeSongs(n, u"bulk"_s);
+
+  QSignalSpy spy_insert(&*model_, &CollectionModel::rowsInserted);
+  QSignalSpy spy_layout(&*model_, &CollectionModel::layoutChanged);
+  QSignalSpy spy_reset(&*model_, &CollectionModel::modelReset);
+
+  backend_->AddOrUpdateSongs(songs);
+  Drain();
+
+  EXPECT_EQ(0, spy_insert.count());
+  EXPECT_GE(spy_layout.count(), 1);
+  EXPECT_EQ(0, spy_reset.count());
+  EXPECT_EQ(n + 1, static_cast<int>(model_->song_nodes().count()));
+
+}
+
+// Regression test: removing many scattered siblings under one parent in bulk mode must leave the remaining siblings at consecutive rows, addressable through the model.
+TEST_F(CollectionModelTest, BulkRemoveScatteredSiblings) {
+
+  AddSong(u"seed"_s, u"seed"_s, u"seed"_s, 1);
+
+  // All songs in one album, so they are siblings under the same album node.
+  const int n = 2400;
+  SongList songs;
+  songs.reserve(n);
+  for (int i = 0; i < n; ++i) {
+    Song song;
+    song.Init(u"sibling_"_s + QString::number(i), u"sibling_artist"_s, u"sibling_album"_s, 123);
+    song.set_albumartist(u"sibling_artist"_s);
+    song.set_directory_id(1);
+    song.set_mtime(1);
+    song.set_ctime(1);
+    song.set_url(QUrl(u"file:///tmp/sibling_"_s + QString::number(i) + u".flac"_s));
+    song.set_filesize(1);
+    songs << song;  // clazy:exclude=reserve-candidates
+  }
+  backend_->AddOrUpdateSongs(songs);
+  Drain();
+
+  QHash<int, CollectionItem*> nodes_by_number;
+  const QList<CollectionItem*> song_nodes = model_->song_nodes();
+  for (CollectionItem *node : song_nodes) {
+    if (node->metadata.title().startsWith(u"sibling_"_s)) {
+      nodes_by_number.insert(node->metadata.title().mid(8).toInt(), node);
+    }
+  }
+  ASSERT_EQ(n, nodes_by_number.count());
+  CollectionItem *album = nodes_by_number.value(0)->parent;
+  ASSERT_TRUE(album);
+  ASSERT_EQ(n, album->children.count());
+
+  // Remove every other song, which is more than the bulk threshold, and scattered over the siblings.
+  SongList songs_to_delete;
+  for (int i = 0; i < n; i += 2) {
+    songs_to_delete << nodes_by_number.value(i)->metadata;
+  }
+
+  // The remaining siblings must keep their order, so expect the current order without the removed songs.
+  QStringList expected_titles;
+  for (CollectionItem *child : std::as_const(album->children)) {
+    if (child->metadata.title().mid(8).toInt() % 2 == 1) {
+      expected_titles << child->metadata.title();
+    }
+  }
+
+  // A persistent index of a remaining song must be moved to its new row.
+  CollectionItem *kept_node = nodes_by_number.value(n - 1);
+  const QPersistentModelIndex kept_index(model_->ItemToIndex(kept_node));
+  ASSERT_TRUE(kept_index.isValid());
+
+  QSignalSpy spy_layout(&*model_, &CollectionModel::layoutChanged);
+  backend_->DeleteSongs(songs_to_delete);
+  Drain();
+  EXPECT_GE(spy_layout.count(), 1);
+
+  // The remaining siblings are at consecutive rows, and each row is addressable through the model.
+  ASSERT_EQ(n / 2, album->children.count());
+  const QModelIndex album_index = model_->ItemToIndex(album);
+  ASSERT_EQ(n / 2, model_->rowCount(album_index));
+  QStringList titles;
+  for (int row = 0; row < album->children.count(); ++row) {
+    CollectionItem *child = album->children[row];
+    EXPECT_EQ(row, child->row);
+    const QModelIndex child_index = model_->index(row, 0, album_index);
+    EXPECT_EQ(child, model_->IndexToItem(child_index));
+    EXPECT_EQ(album_index, model_->parent(child_index));
+    titles << child->metadata.title();
+  }
+  EXPECT_EQ(expected_titles, titles);
+
+  ASSERT_TRUE(kept_index.isValid());
+  EXPECT_EQ(kept_node, model_->IndexToItem(kept_index));
+  EXPECT_EQ(kept_node->row, kept_index.row());
+
+}
+
+// A batch below the threshold keeps the lightweight per-row path (no layout change, no reset).
+TEST_F(CollectionModelTest, SmallUpdateEmitsPerRowSignals) {
+
+  AddSong(u"seed"_s, u"seed"_s, u"seed"_s, 1);
+
+  const int n = 10;  // < kBulkUpdateSongThreshold
+  const SongList songs = MakeSongs(n, u"small"_s);
+
+  QSignalSpy spy_insert(&*model_, &CollectionModel::rowsInserted);
+  QSignalSpy spy_layout(&*model_, &CollectionModel::layoutChanged);
+  QSignalSpy spy_reset(&*model_, &CollectionModel::modelReset);
+
+  backend_->AddOrUpdateSongs(songs);
+  Drain();
+
+  EXPECT_GT(spy_insert.count(), 0);
+  EXPECT_EQ(0, spy_layout.count());
+  EXPECT_EQ(0, spy_reset.count());
+  EXPECT_EQ(n + 1, static_cast<int>(model_->song_nodes().count()));
+
+}
+
+// Regression for the empty/double transaction: a bulk batch must apply its changes inside a single layout-change transaction, not re-queue them into a second one.
+TEST_F(CollectionModelTest, LargeBatchProducesSingleLayoutChange) {
+
+  AddSong(u"seed"_s, u"seed"_s, u"seed"_s, 1);
+
+  const SongList songs = MakeSongs(2000, u"once"_s);
+
+  QSignalSpy spy_layout(&*model_, &CollectionModel::layoutChanged);
+  QSignalSpy spy_reset(&*model_, &CollectionModel::modelReset);
+
+  backend_->AddOrUpdateSongs(songs);
+  Drain();
+
+  EXPECT_EQ(1, spy_layout.count());
+  EXPECT_EQ(0, spy_reset.count());
+  EXPECT_EQ(2001, static_cast<int>(model_->song_nodes().count()));
+
+}
+
+// A Reset queued behind a bulk-sized batch must be handled outside the bulk transaction:
+// folding it in would tear the model down mid-layout-change and leave the begin/end signals of either transaction unbalanced.
+// NOTE: data preservation across the Reset cannot be checked here - the reload runs on a worker thread, which opens its own connection to the :memory: test DB and so sees it empty;
+// against a real file DB that reload restores the full collection, which is why a dropped trailing update is not actually lost in production.
+// The songs are loaded in a thread pool, the model can be deleted while they are loaded, the loading must not use the model.
+TEST_F(CollectionModelTest, DeletedWhileLoading) {
+
+  UseDatabaseFile();
+  AddSong(u"Title 1"_s, u"Artist 1"_s, u"Album 1"_s, 1);
+  Drain();
+
+  // Hold the database lock, so the songs are still loaded when the model is deleted.
+  QRecursiveMutex *mutex = backend_->db()->Mutex();
+  mutex->lock();
+
+  // The model is reset when the songs are loaded.
+  QSignalSpy spy_reset(&*model_, &CollectionModel::modelReset);
+  model_->SetGroupBy(model_->GetGroupBy());
+  const bool loading = WaitForResets(&spy_reset, 1, 5000);
+
+  model_.reset();
+  mutex->unlock();
+  ASSERT_TRUE(loading);
+
+  // Wait for the loading to finish, it uses the backend, which is kept until then.
+  QThreadPool::globalInstance()->waitForDone();
+  QCoreApplication::processEvents();
+
+}
+
+TEST_F(CollectionModelTest, SongRemovedWhileLoadingIsNotAddedAgain) {
+
+  UseDatabaseFile();
+  AddSong(u"Title 1"_s, u"Artist 1"_s, u"Album 1"_s, 1);
+  AddSong(u"Title 2"_s, u"Artist 2"_s, u"Album 2"_s, 1);
+  Drain();
+  ASSERT_EQ(2, model_->song_nodes().count());
+
+  // The songs in the model have their IDs from the database.
+  Song song1;
+  Song song2;
+  for (const CollectionItem *node : model_->song_nodes()) {
+    if (node->metadata.title() == u"Title 1"_s) song1 = node->metadata;
+    else song2 = node->metadata;
+  }
+  ASSERT_NE(-1, song1.id());
+  ASSERT_NE(-1, song2.id());
+
+  // Remove a song while the songs are loaded for the reset, the loaded songs still have it, so it should be removed after they are added.
+  bool removed = false;
+  QSignalSpy spy_reset(&*model_, &CollectionModel::modelReset);
+  const QMetaObject::Connection connection = QObject::connect(&*model_, &CollectionModel::modelReset, &*model_, [this, &removed, song1]() {
+    if (removed) return;
+    removed = true;
+    model_->RemoveSongs(SongList() << song1);
+  });
+  model_->SetGroupBy(model_->GetGroupBy());
+  EXPECT_TRUE(WaitForResets(&spy_reset, 2));
+  Drain();
+  // The model is reset when it's deleted after the test, when the captured variables are gone.
+  QObject::disconnect(connection);
+
+  ASSERT_TRUE(removed);
+  ASSERT_EQ(1, model_->song_nodes().count());
+  EXPECT_EQ(song2.id(), model_->song_nodes().constFirst()->metadata.id());
+
+}
+
+TEST_F(CollectionModelTest, ResetMixedIntoBulkBatchDoesNotNestResets) {
+
+  AddSong(u"seed"_s, u"seed"_s, u"seed"_s, 1);
+
+  QSignalSpy spy_about(&*model_, &CollectionModel::modelAboutToBeReset);
+  QSignalSpy spy_done(&*model_, &CollectionModel::modelReset);
+  QSignalSpy spy_layout_about(&*model_, &CollectionModel::layoutAboutToBeChanged);
+  QSignalSpy spy_layout_done(&*model_, &CollectionModel::layoutChanged);
+
+  // Backend signals are emitted synchronously, so these stack up in the update queue as [AddReAddOrUpdate(a)..., Reset, AddReAddOrUpdate(b)] before the timer-driven ProcessUpdate ever runs.
+  backend_->AddOrUpdateSongs(MakeSongs(1600, u"aaa"_s));
+  model_->SetGroupBy(model_->GetGroupBy());  // enqueues a Reset behind the batch
+  backend_->AddOrUpdateSongs(MakeSongs(50, u"bbb"_s));
+
+  Drain();
+
+  EXPECT_EQ(spy_about.count(), spy_done.count());
+  EXPECT_GE(spy_done.count(), 1);
+  EXPECT_EQ(spy_layout_about.count(), spy_layout_done.count());
+
+}
+
+// The bulk path must not discard view state: persistent indexes (what a view uses for selection, scroll position and expanded containers) survive the layout change.
+// Remapping is identity-based, so a song that is removed and re-added under a new container - the streaming-metadata case - keeps its persistent index too;
+// only genuinely removed items go invalid.
+TEST_F(CollectionModelTest, BulkUpdatePreservesPersistentIndexes) {
+
+  AddSong(u"seed"_s, u"seed"_s, u"seed"_s, 1);
+
+  backend_->AddOrUpdateSongs(MakeSongs(2000, u"keep"_s));
+  Drain();
+
+  // Pull the stored songs (now carrying their database ids) back out of the model, in a stable order.
+  SongList stored;
+  const QList<CollectionItem*> nodes = model_->song_nodes();
+  for (CollectionItem *node : nodes) {
+    if (node->metadata.title().startsWith(u"keep_"_s)) stored << node->metadata;  // clazy:exclude=reserve-candidates
+  }
+  ASSERT_EQ(2000, stored.count());
+  std::sort(stored.begin(), stored.end(), [](const Song &a, const Song &b) { return a.id() < b.id(); });
+
+  const int updated_id = stored[10].id();  // metadata-only change, node mutated in place
+  const int readded_id = stored[11].id();  // album change moves it to a new container
+  const int removed_id = stored[12].id();  // deleted entirely
+
+  CollectionItem *updated_item = ItemForSongId(updated_id);
+  CollectionItem *readded_item = ItemForSongId(readded_id);
+  CollectionItem *removed_item = ItemForSongId(removed_id);
+  ASSERT_TRUE(updated_item && readded_item && removed_item);
+
+  const QPersistentModelIndex p_updated(model_->ItemToIndex(updated_item));
+  const QPersistentModelIndex p_readded(model_->ItemToIndex(readded_item));
+  const QPersistentModelIndex p_removed(model_->ItemToIndex(removed_item));
+  const QPersistentModelIndex p_container(model_->ItemToIndex(updated_item).parent());  // the album node
+  ASSERT_TRUE(p_updated.isValid() && p_readded.isValid() && p_removed.isValid() && p_container.isValid());
+
+  // Touch every song's title so the whole batch goes through the bulk path, and queue one removal behind it; both drain in the same transaction.
+  SongList changed = stored;
+  changed.removeAt(12);
+  for (int i = 0; i < changed.count(); ++i) {
+    changed[i].set_title(changed[i].title() + u"_v2"_s);
+  }
+  changed[11].set_album(u"keep_album_moved"_s);
+
+  QSignalSpy spy_layout(&*model_, &CollectionModel::layoutChanged);
+  QSignalSpy spy_reset(&*model_, &CollectionModel::modelReset);
+
+  backend_->AddOrUpdateSongs(changed);
+  backend_->DeleteSongs(SongList() << stored[12]);
+  Drain();
+
+  EXPECT_GE(spy_layout.count(), 1);
+  EXPECT_EQ(0, spy_reset.count());
+  EXPECT_EQ(2000, static_cast<int>(model_->song_nodes().count()));  // 2000 keep + seed - 1 removed
+
+  // Updated in place: still valid and pointing at the same song.
+  CollectionItem *updated_item_after = ItemForSongId(updated_id);
+  ASSERT_TRUE(updated_item_after);
+  EXPECT_TRUE(p_updated.isValid());
+  EXPECT_EQ(model_->ItemToIndex(updated_item_after), QModelIndex(p_updated));
+  EXPECT_EQ(stored[10].title() + u"_v2"_s, updated_item_after->metadata.title());
+
+  // Removed and re-added under a new container: the remap follows the new node.
+  CollectionItem *readded_item_after = ItemForSongId(readded_id);
+  ASSERT_TRUE(readded_item_after);
+  EXPECT_TRUE(p_readded.isValid());
+  EXPECT_EQ(model_->ItemToIndex(readded_item_after), QModelIndex(p_readded));
+  EXPECT_EQ(u"keep_album_moved"_s, p_readded.parent().data().toString());
+
+  // Genuinely removed: invalidated instead of left dangling.
+  EXPECT_FALSE(p_removed.isValid());
+
+  // The surviving album container keeps its persistent index too.
+  EXPECT_TRUE(p_container.isValid());
+  EXPECT_EQ(p_container, p_updated.parent());
+
+}
+
+// End-to-end check of what the bulk path actually promises:
+// a real QTreeView attached through the CollectionFilter proxy keeps its expanded containers, its selection and its scroll position across a bulk update -
+// including a selected song that is removed and re-added under a new container. With the old model-reset transaction all three were discarded.
+TEST_F(CollectionModelTest, BulkUpdatePreservesViewState) {
+
+  AddSong(u"seed"_s, u"seed"_s, u"seed"_s, 1);
+  backend_->AddOrUpdateSongs(MakeSongs(2000, u"keep"_s));
+  Drain();
+
+  QTreeView view;
+  view.setSelectionMode(QAbstractItemView::ExtendedSelection);
+  view.setModel(collection_filter_);
+  view.resize(400, 300);
+  view.show();
+  QCoreApplication::processEvents();
+
+  SongList stored;
+  const QList<CollectionItem*> nodes = model_->song_nodes();
+  for (CollectionItem *node : nodes) {
+    if (node->metadata.title().startsWith(u"keep_"_s)) stored << node->metadata;  // clazy:exclude=reserve-candidates
+  }
+  ASSERT_EQ(2000, stored.count());
+  std::sort(stored.begin(), stored.end(), [](const Song &a, const Song &b) { return a.id() < b.id(); });
+
+  const int updated_id = stored[10].id();  // metadata-only change
+  const int readded_id = stored[11].id();  // album change moves it to a new container
+
+  const auto proxy_index_for_id = [this](const int id) {
+    CollectionItem *item = ItemForSongId(id);
+    return item ? collection_filter_->mapFromSource(model_->ItemToIndex(item)) : QModelIndex();
+  };
+
+  const QModelIndex updated_proxy = proxy_index_for_id(updated_id);
+  const QModelIndex readded_proxy = proxy_index_for_id(readded_id);
+  ASSERT_TRUE(updated_proxy.isValid());
+  ASSERT_TRUE(readded_proxy.isValid());
+
+  // Expand the artist and album above the updated song, select both songs, and scroll away from the top.
+  view.expand(updated_proxy.parent().parent());
+  view.expand(updated_proxy.parent());
+  ASSERT_TRUE(view.isExpanded(updated_proxy.parent()));
+  view.selectionModel()->select(updated_proxy, QItemSelectionModel::Select);
+  view.selectionModel()->select(readded_proxy, QItemSelectionModel::Select);
+  ASSERT_EQ(2, view.selectionModel()->selectedIndexes().count());
+  view.scrollToBottom();
+  QCoreApplication::processEvents();
+  ASSERT_GT(view.verticalScrollBar()->value(), 0);
+
+  // Bulk update: every title changes (in place), one selected song moves to a new album (remove + re-add).
+  SongList changed = stored;
+  for (int i = 0; i < changed.count(); ++i) {
+    changed[i].set_title(changed[i].title() + u"_v2"_s);
+  }
+  changed[11].set_album(u"keep_album_moved"_s);
+
+  QSignalSpy spy_reset(&*model_, &CollectionModel::modelReset);
+
+  backend_->AddOrUpdateSongs(changed);
+  Drain();
+
+  ASSERT_EQ(0, spy_reset.count());  // went through the bulk layout-change path
+
+  // Expansion survived.
+  CollectionItem *updated_item = ItemForSongId(updated_id);
+  ASSERT_TRUE(updated_item);
+  const QModelIndex album_proxy = collection_filter_->mapFromSource(model_->ItemToIndex(updated_item->parent));
+  const QModelIndex artist_proxy = album_proxy.parent();
+  ASSERT_TRUE(album_proxy.isValid());
+  EXPECT_TRUE(view.isExpanded(album_proxy));
+  EXPECT_TRUE(view.isExpanded(artist_proxy));
+
+  // Selection survived and still points at the right songs, including the one that now lives under a different album.
+  const QModelIndexList selected = view.selectionModel()->selectedIndexes();
+  ASSERT_EQ(2, selected.count());
+  QSet<int> selected_ids;
+  for (const QModelIndex &idx : selected) {
+    selected_ids << model_->IndexToItem(collection_filter_->mapToSource(idx))->metadata.id();
+  }
+  EXPECT_TRUE(selected_ids.contains(updated_id));
+  EXPECT_TRUE(selected_ids.contains(readded_id));
+
+  // The view was not thrown back to the top (a model reset would do that).
+  EXPECT_GT(view.verticalScrollBar()->value(), 0);
+
+}
+
+// Regression test: actions on the selection, like deleting or organizing the files, used the songs of the selected containers in the collection model, including songs hidden by the search.
+TEST_F(CollectionModelTest, SelectedSongsExcludeSongsHiddenByFilter) {
+
+  AddSong(u"Matching"_s, u"Artist"_s, u"Album"_s, 123);
+  AddSong(u"Hidden"_s, u"Artist"_s, u"Album"_s, 123);
+
+  TestCollectionTreeView view(&*model_);
+  collection_filter_->SetFilterString(u"matching"_s);
+
+  const auto artist_index = [this]() {
+    for (int row = 0; row < collection_filter_->rowCount(QModelIndex()); ++row) {
+      const QModelIndex idx = collection_filter_->index(row, 0, QModelIndex());
+      if (idx.data().toString() == u"Artist"_s) return idx;
+    }
+    return QModelIndex();
+  };
+
+  // Select the artist, the only artist shown by the search.
+  ASSERT_TRUE(artist_index().isValid());
+  view.selectionModel()->select(artist_index(), QItemSelectionModel::ClearAndSelect);
+
+  const SongList songs = view.GetSelectedSongs();
+  ASSERT_EQ(1, songs.count());
+  EXPECT_EQ(u"Matching"_s, songs.first().title());
+
+  // Without a search, all songs of the artist are included.
+  collection_filter_->SetFilterString(QString());
+  ASSERT_TRUE(artist_index().isValid());
+  view.selectionModel()->select(artist_index(), QItemSelectionModel::ClearAndSelect);
+  EXPECT_EQ(2, view.GetSelectedSongs().count());
+
+}
+
+// Regression test: changing a filter reloaded the songs, which collapsed the view.
+TEST_F(CollectionModelTest, FilterChangesDoNotResetModel) {
+
+  AddSong(u"Title 1"_s, u"Artist 1"_s, u"Album 1"_s, 1);
+  AddSong(u"Title 2"_s, u"Artist 2"_s, u"Album 2"_s, 1);
+  Drain();
+  QSignalSpy spy_reset(&*model_, &CollectionModel::modelReset);
+
+  collection_filter_->SetFilterMode(CollectionFilterOptions::FilterMode::Duplicates);
+  EXPECT_EQ(0, VisibleSongs().count());
+  collection_filter_->SetFilterMode(CollectionFilterOptions::FilterMode::All);
+  EXPECT_EQ(2, VisibleSongs().count());
+  collection_filter_->SetFilterMinRating(0.5F);
+  EXPECT_EQ(0, VisibleSongs().count());
+  collection_filter_->SetFilterMinRating(-1.0F);
+  EXPECT_EQ(2, VisibleSongs().count());
+  Drain();
+
+  EXPECT_EQ(0, spy_reset.count());
+  EXPECT_EQ(2, model_->song_nodes().count());
+
+}
+
+TEST_F(CollectionModelTest, UntaggedFilterFollowsSongChanges) {
+
+  collection_filter_->SetFilterMode(CollectionFilterOptions::FilterMode::Untagged);
+
+  model_->AddReAddOrUpdate(SongList() << MakeSongWithId(1, u"Artist"_s, u"Album"_s));
+  Drain();
+  EXPECT_EQ(0, VisibleSongs().count());
+
+  model_->AddReAddOrUpdate(SongList() << MakeSongWithId(2, u"Artist"_s, QString()));
+  Drain();
+  EXPECT_EQ(1, VisibleSongs().count());
+
+  // The missing tag is added.
+  model_->AddReAddOrUpdate(SongList() << MakeSongWithId(2, u"Artist"_s, u"Album"_s));
+  Drain();
+  EXPECT_EQ(0, VisibleSongs().count());
+
+  collection_filter_->SetFilterMode(CollectionFilterOptions::FilterMode::All);
+  EXPECT_EQ(2, VisibleSongs().count());
+
+}
+
+TEST_F(CollectionModelTest, MinRatingFilterFollowsRatingChanges) {
+
+  collection_filter_->SetFilterMinRating(0.5F);
+
+  Song song = MakeSongWithId(1, u"Artist"_s, u"Album"_s);
+  song.set_rating(0.8F);
+  model_->AddReAddOrUpdate(SongList() << song);
+  Drain();
+  EXPECT_EQ(1, VisibleSongs().count());
+
+  song.set_rating(0.2F);
+  model_->AddReAddOrUpdate(SongList() << song);
+  Drain();
+  EXPECT_EQ(0, VisibleSongs().count());
+  // The containers of the song are hidden too.
+  EXPECT_EQ(0, collection_filter_->rowCount(QModelIndex()));
+
+  song.set_rating(0.8F);
+  model_->AddReAddOrUpdate(SongList() << song);
+  Drain();
+  EXPECT_EQ(1, VisibleSongs().count());
+
+}
+
+// Updates of more songs are applied with one layout change, instead of a change for each song.
+TEST_F(CollectionModelTest, MinRatingFilterFollowsBulkUpdates) {
+
+  SongList songs = MakeSongs(1200, u"bulk"_s);
+  for (qsizetype i = 0; i < songs.count(); ++i) {
+    songs[i].set_id(static_cast<int>(i) + 1);
+    songs[i].set_rating(0.8F);
+  }
+  collection_filter_->SetFilterMinRating(0.5F);
+  model_->AddReAddOrUpdate(songs);
+  Drain();
+  ASSERT_EQ(1200, VisibleSongs().count());
+
+  for (Song &song : songs) {
+    song.set_rating(0.2F);
+  }
+  model_->AddReAddOrUpdate(songs);
+  Drain();
+
+  EXPECT_EQ(0, VisibleSongs().count());
+
+}
+
+TEST_F(CollectionModelTest, MaxAgeFilter) {
+
+  Song old_song = MakeSongWithId(1, u"Artist"_s, u"Album"_s);
+  old_song.set_ctime(1);
+  Song new_song = MakeSongWithId(2, u"Artist"_s, u"Album"_s);
+  new_song.set_ctime(QDateTime::currentSecsSinceEpoch());
+  model_->AddReAddOrUpdate(SongList() << old_song << new_song);
+  Drain();
+  ASSERT_EQ(2, VisibleSongs().count());
+
+  collection_filter_->SetFilterMaxAge(3600);
+
+  ASSERT_EQ(1, VisibleSongs().count());
+  EXPECT_EQ(2, VisibleSongs().first().id());
+
+}
+
+// Regression test: a song passing the age limit was hidden when filtered again, while its divider stayed since that's only updated with the songs.
+TEST_F(CollectionModelTest, MaxAgeFilterKeepsSongAndDividerInSync) {
+
+  Song song = MakeSongWithId(1, u"Artist"_s, u"Album"_s);
+  song.set_ctime(QDateTime::currentSecsSinceEpoch());
+  model_->AddReAddOrUpdate(SongList() << song);
+  Drain();
+
+  collection_filter_->SetFilterMaxAge(3);
+  ASSERT_EQ(1, VisibleSongs().count());
+  ASSERT_EQ(2, collection_filter_->rowCount(QModelIndex()));
+
+  QThread::sleep(4);
+  collection_filter_->SetFilterString(u"artist"_s);
+  collection_filter_->SetFilterString(QString());
+
+  EXPECT_EQ(1, VisibleSongs().count());
+  EXPECT_EQ(2, collection_filter_->rowCount(QModelIndex()));
+
+}
+
+// Songs are hidden when they become older than the age while the filter is set, not only when the filter is set.
+TEST_F(CollectionModelTest, MaxAgeFilterHidesSongsWhenTheyBecomeOlder) {
+
+  // The artists of the songs have different dividers.
+  constexpr qint64 kCtime = 1000000;
+  Song first_expiring_song = MakeSongWithId(1, u"Beta"_s, u"Album"_s);
+  first_expiring_song.set_ctime(kCtime);
+  Song second_expiring_song = MakeSongWithId(3, u"Charlie"_s, u"Album"_s);
+  second_expiring_song.set_ctime(kCtime + 3);
+  Song new_song = MakeSongWithId(2, u"Artist"_s, u"Album"_s);
+  new_song.set_ctime(QDateTime::currentSecsSinceEpoch() + 3600);
+  model_->AddReAddOrUpdate(SongList() << first_expiring_song << second_expiring_song << new_song);
+  Drain();
+
+  // The age is set from the time after the songs were added, so the songs become older than the age about 2 and 5 seconds after the filter is set, however long adding them took.
+  collection_filter_->SetFilterMaxAge(static_cast<int>(QDateTime::currentSecsSinceEpoch() - kCtime + 2));
+  ASSERT_EQ(3, VisibleSongs().count());
+
+  QElapsedTimer timer;
+  timer.start();
+  while (VisibleSongs().count() == 3 && timer.elapsed() < 10000) {
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+  }
+  ASSERT_EQ(2, VisibleSongs().count());
+
+  // The timer is started again for the next song.
+  timer.restart();
+  while (VisibleSongs().count() == 2 && timer.elapsed() < 10000) {
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+  }
+  ASSERT_EQ(1, VisibleSongs().count());
+  EXPECT_EQ(2, VisibleSongs().first().id());
+  // The divider and the artist of the song which is still shown, the dividers of the hidden songs are hidden too.
+  EXPECT_EQ(2, collection_filter_->rowCount(QModelIndex()));
+
+}
+
+// The age filter is checked again while no song is shown, since songs are shown again when the system clock is set back.
+TEST_F(CollectionModelTest, MaxAgeFilterKeepsCheckingWhenNoSongIsShown) {
+
+  Song old_song = MakeSongWithId(1, u"Artist"_s, u"Album"_s);
+  old_song.set_ctime(1);
+  model_->AddReAddOrUpdate(SongList() << old_song);
+  Drain();
+
+  const QList<QTimer*> timers = collection_filter_->findChildren<QTimer*>(QString(), Qt::FindDirectChildrenOnly);
+  ASSERT_EQ(1, timers.count());
+  QTimer *timer_max_age = timers.first();
+  EXPECT_FALSE(timer_max_age->isActive());
+
+  collection_filter_->SetFilterMaxAge(3600);
+  ASSERT_EQ(0, VisibleSongs().count());
+  EXPECT_TRUE(timer_max_age->isActive());
+
+  collection_filter_->SetFilterMaxAge(-1);
+  EXPECT_FALSE(timer_max_age->isActive());
+
+}
+
+// A song added while the filter is set can become older than the age before the songs which were already shown.
+TEST_F(CollectionModelTest, MaxAgeFilterHidesAddedSongsWhenTheyBecomeOlder) {
+
+  Song new_song = MakeSongWithId(2, u"Artist 2"_s, u"Album"_s);
+  new_song.set_ctime(QDateTime::currentSecsSinceEpoch());
+  model_->AddReAddOrUpdate(SongList() << new_song);
+  Drain();
+
+  constexpr int kMaxAge = 60;
+  collection_filter_->SetFilterMaxAge(kMaxAge);
+  ASSERT_EQ(1, VisibleSongs().count());
+
+  // The song becomes older than the age about 5 seconds after it's added, which leaves time for adding it.
+  Song expiring_song = MakeSongWithId(1, u"Artist 1"_s, u"Album"_s);
+  expiring_song.set_ctime(QDateTime::currentSecsSinceEpoch() - kMaxAge + 5);
+  model_->AddReAddOrUpdate(SongList() << expiring_song);
+  Drain();
+  ASSERT_EQ(2, VisibleSongs().count());
+
+  QElapsedTimer timer;
+  timer.start();
+  while (VisibleSongs().count() != 1 && timer.elapsed() < 10000) {
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+  }
+
+  ASSERT_EQ(1, VisibleSongs().count());
+  EXPECT_EQ(2, VisibleSongs().first().id());
+
+}
+
+// Whether a song is a duplicate depends on the other songs in the collection.
+TEST_F(CollectionModelTest, DuplicatesFilterFollowsCollectionChanges) {
+
+  AddSong(u"Title 1"_s, u"Artist 1"_s, u"Album 1"_s, 1);
+  AddSong(u"Title 2"_s, u"Artist 2"_s, u"Album 2"_s, 1);
+  Drain();
+  collection_filter_->SetFilterMode(CollectionFilterOptions::FilterMode::Duplicates);
+  ASSERT_EQ(0, VisibleSongs().count());
+
+  backend_->AddOrUpdateSongs(SongList() << MakeSongForDirectory(u"Unique"_s, u"Artist 3"_s, u"Album 3"_s, u"unique"_s));
+  Drain();
+  EXPECT_EQ(0, VisibleSongs().count());
+
+  backend_->AddOrUpdateSongs(SongList() << MakeSongForDirectory(u"Title 1"_s, u"Artist 1"_s, u"Album 1"_s, u"duplicate"_s));
+  Drain();
+  ASSERT_EQ(2, VisibleSongs().count());
+
+  // Changing a tag can make both songs stop being duplicates.
+  const Song original_song = VisibleSongs().first();
+  Song changed_song = original_song;
+  changed_song.set_title(u"Changed"_s);
+  backend_->AddOrUpdateSongs(SongList() << changed_song);
+  Drain();
+  EXPECT_EQ(0, VisibleSongs().count());
+
+  backend_->AddOrUpdateSongs(SongList() << original_song);
+  Drain();
+  ASSERT_EQ(2, VisibleSongs().count());
+
+  backend_->DeleteSongs(SongList() << VisibleSongs().first());
+  Drain();
+  EXPECT_EQ(0, VisibleSongs().count());
+
+}
+
+TEST_F(CollectionModelTest, DuplicatesFilterIgnoresSongsWithoutTags) {
+
+  model_->AddReAddOrUpdate(SongList() << MakeSongWithId(1, u"Artist"_s, QString()) << MakeSongWithId(2, u"Artist"_s, QString()));
+  Drain();
+
+  collection_filter_->SetFilterMode(CollectionFilterOptions::FilterMode::Duplicates);
+
+  EXPECT_EQ(0, VisibleSongs().count());
+
+}
+
+// Regression test: an unavailable song can be added to the model by an update, and made the available song with the same tags a duplicate.
+TEST_F(CollectionModelTest, DuplicatesFilterIgnoresUnavailableSongs) {
+
+  Song available = MakeSongWithId(1, u"Artist"_s, u"Album"_s);
+  Song unavailable = MakeSongWithId(2, u"Artist"_s, u"Album"_s);
+  unavailable.set_unavailable(true);
+  model_->AddReAddOrUpdate(SongList() << available << unavailable);
+  Drain();
+
+  collection_filter_->SetFilterMode(CollectionFilterOptions::FilterMode::Duplicates);
+  EXPECT_EQ(0, VisibleSongs().count());
+
+  // The song becomes available, which only updates its metadata.
+  unavailable.set_unavailable(false);
+  model_->AddReAddOrUpdate(SongList() << unavailable);
+  Drain();
+  EXPECT_EQ(2, VisibleSongs().count());
+
+}
+
+// Regression test: the songs restored by the watcher still had the unavailable flag, so they were not counted as duplicates.
+TEST_F(CollectionModelTest, DuplicatesFilterIncludesRestoredSongs) {
+
+  AddSong(u"Title"_s, u"Artist"_s, u"Album"_s, 1);
+  backend_->AddOrUpdateSongs(SongList() << MakeSongForDirectory(u"Title"_s, u"Artist"_s, u"Album"_s, u"duplicate"_s));
+  Drain();
+  collection_filter_->SetFilterMode(CollectionFilterOptions::FilterMode::Duplicates);
+  ASSERT_EQ(2, VisibleSongs().count());
+
+  Song song = VisibleSongs().first();
+  backend_->MarkSongsUnavailable(SongList() << song);
+  Drain();
+  ASSERT_EQ(0, VisibleSongs().count());
+
+  song.set_unavailable(true);
+  backend_->MarkSongsUnavailable(SongList() << song, false);
+  Drain();
+
+  EXPECT_EQ(2, VisibleSongs().count());
+
+}
+
+// Statistics aren't used by the filters, the songs shown stay the same when they change.
+TEST_F(CollectionModelTest, DuplicatesFilterKeepsSongsWhenStatisticsChange) {
+
+  Song song1 = MakeSongWithId(1, u"Artist"_s, u"Album"_s);
+  Song song2 = MakeSongWithId(2, u"Artist"_s, u"Album"_s);
+  model_->AddReAddOrUpdate(SongList() << song1 << song2);
+  Drain();
+  collection_filter_->SetFilterMode(CollectionFilterOptions::FilterMode::Duplicates);
+  ASSERT_EQ(2, VisibleSongs().count());
+
+  song1.set_playcount(5);
+  model_->AddReAddOrUpdate(SongList() << song1);
+  Drain();
+  EXPECT_EQ(2, VisibleSongs().count());
+
+}
+
+// A duplicate hidden by the minimum rating is shown again when it's rated higher, also when updates of the song are mixed.
+TEST_F(CollectionModelTest, DuplicatesFilterWithMinRatingFollowsRatingChanges) {
+
+  Song song1 = MakeSongForDirectory(u"Title"_s, u"Artist"_s, u"Album"_s, u"one"_s);
+  Song song2 = MakeSongForDirectory(u"Title"_s, u"Artist"_s, u"Album"_s, u"two"_s);
+  song1.set_rating(0.8F);
+  song2.set_rating(0.8F);
+  AddSong(song1);
+  backend_->AddOrUpdateSongs(SongList() << song2);
+  Drain();
+  collection_filter_->SetFilterMode(CollectionFilterOptions::FilterMode::Duplicates);
+  collection_filter_->SetFilterMinRating(0.5F);
+  ASSERT_EQ(2, VisibleSongs().count());
+  const int id = VisibleSongs().first().id();
+
+  backend_->UpdateSongRating(id, 0.2F);
+  Drain();
+  ASSERT_EQ(1, VisibleSongs().count());
+
+  backend_->UpdateSongRating(id, 0.8F);
+  Drain();
+  EXPECT_EQ(2, VisibleSongs().count());
+
+  backend_->UpdateSongRating(id, 0.2F);
+  backend_->IncrementPlayCount(id);
+  backend_->UpdateSongRating(id, 0.8F);
+  Drain();
+  EXPECT_EQ(2, VisibleSongs().count());
+
+}
+
+// Dividers are only shown when there's something shown below them, also when that changes.
+TEST_F(CollectionModelTest, SongFiltersKeepDividers) {
+
+  Song song_a = MakeSongWithId(1, u"Artist"_s, u"Album"_s);
+  Song song_z = MakeSongWithId(2, u"Zed"_s, u"Album"_s);
+  song_a.set_rating(0.8F);
+  song_z.set_rating(0.2F);
+  model_->AddReAddOrUpdate(SongList() << song_a << song_z);
+  Drain();
+
+  const auto top_level_rows = [this]() {
+    QStringList rows;
+    for (int row = 0; row < collection_filter_->rowCount(QModelIndex()); ++row) {
+      rows << collection_filter_->index(row, 0, QModelIndex()).data().toString();
+    }
+    return rows;
+  };
+  ASSERT_EQ(QStringList() << u"A"_s << u"Artist"_s << u"Z"_s << u"Zed"_s, top_level_rows());
+
+  collection_filter_->SetFilterMinRating(0.5F);
+  EXPECT_EQ(QStringList() << u"A"_s << u"Artist"_s, top_level_rows());
+
+  song_a.set_rating(0.2F);
+  song_z.set_rating(0.8F);
+  model_->AddReAddOrUpdate(SongList() << song_a << song_z);
+  Drain();
+  EXPECT_EQ(QStringList() << u"Z"_s << u"Zed"_s, top_level_rows());
+
+  // The search doesn't show dividers.
+  collection_filter_->SetFilterString(u"zed"_s);
+  EXPECT_EQ(QStringList() << u"Zed"_s, top_level_rows());
+
+}
+
+TEST_F(CollectionModelTest, SelectedSongsExcludeSongsHiddenBySongFilter) {
+
+  Song matching = MakeSongWithId(1, u"Artist"_s, u"Album"_s);
+  Song hidden = MakeSongWithId(2, u"Artist"_s, u"Album"_s);
+  matching.set_rating(0.8F);
+  hidden.set_rating(0.2F);
+  model_->AddReAddOrUpdate(SongList() << matching << hidden);
+  Drain();
+
+  TestCollectionTreeView view(&*model_);
+  collection_filter_->SetFilterMinRating(0.5F);
+
+  QModelIndex artist_index;
+  for (int row = 0; row < collection_filter_->rowCount(QModelIndex()); ++row) {
+    const QModelIndex idx = collection_filter_->index(row, 0, QModelIndex());
+    if (idx.data().toString() == u"Artist"_s) artist_index = idx;
+  }
+  ASSERT_TRUE(artist_index.isValid());
+  view.selectionModel()->select(artist_index, QItemSelectionModel::ClearAndSelect);
+
+  const SongList songs = view.GetSelectedSongs();
+  ASSERT_EQ(1, songs.count());
+  EXPECT_EQ(1, songs.first().id());
+
+}
+
+// A reset last in the queue is reused, but updates queued after a reset contain older songs than it loads.
+TEST_F(CollectionModelTest, OnlyQueuedResetsLastInQueueAreCoalesced) {
+
+  UseDatabaseFile();
+  Drain();
+  QSignalSpy spy_reset(&*model_, &CollectionModel::modelReset);
+
+  model_->AddReAddOrUpdate(SongList() << MakeSongWithId(1, u"Artist"_s, u"Album"_s));
+  model_->Reset();
+  model_->Reset();
+  model_->Reset();
+  // One reload resets the model twice, when it starts and when the songs are loaded.
+  EXPECT_TRUE(WaitForResets(&spy_reset, 2));
+  Drain();
+  EXPECT_EQ(2, spy_reset.count());
+
+  spy_reset.clear();
+  model_->Reset();
+  model_->AddReAddOrUpdate(SongList() << MakeSongWithId(1, u"Artist"_s, u"Album"_s));
+  model_->Reset();
+  EXPECT_TRUE(WaitForResets(&spy_reset, 3));
+  Drain();
+  EXPECT_GE(spy_reset.count(), 3);
+
+}
+
+// Regression test: the thumbnails were always 32 physical pixels, also with a higher device pixel ratio, and the device pixel ratio was not set on a thumbnail from the disk cache.
+TEST_F(CollectionModelTest, AlbumThumbnailKeepsAspectRatioAndUsesDevicePixelRatio) {
+
+  const auto expect_thumbnail = [](const QPixmap &pixmap) {
+    const qreal device_pixel_ratio = qGuiApp->devicePixelRatio();
+    const int size = static_cast<int>(CollectionModel::kPrettyCoverSize * device_pixel_ratio);
+    EXPECT_EQ(QSize(size, size), pixmap.size());
+    EXPECT_DOUBLE_EQ(device_pixel_ratio, pixmap.devicePixelRatio());
+    // The cover is three times as wide as it's high, so it's padded above and below.
+    const QImage image = pixmap.toImage();
+    EXPECT_EQ(0, image.pixelColor(size / 2, 0).alpha());
+    EXPECT_EQ(QColor(Qt::red), image.pixelColor(size / 2, size / 2));
+  };
+
+  ASSERT_TRUE(temp_dir_.isValid());
+  const QString cover_filename = temp_dir_.path() + u"/cover.png"_s;
+  QImage cover(300, 100, QImage::Format_ARGB32);
+  cover.fill(Qt::red);
+  ASSERT_TRUE(cover.save(cover_filename));
+
+  const QString disk_cache_enable_key = QLatin1String(CollectionSettings::kSettingsGroup) + u'/' + QLatin1String(CollectionSettings::kSettingsDiskCacheEnable);
+  const auto remove_disk_cache_enable = qScopeGuard([disk_cache_enable_key]() { Settings().remove(disk_cache_enable_key); });
+  Settings().setValue(disk_cache_enable_key, true);
+  QPixmapCache::clear();
+
+  model_ = make_unique<CollectionModel>(backend_, make_shared<AlbumCoverLoader>(SharedPtr<TagReaderClient>()));
+  collection_filter_ = model_->filter();
+  // The disk cache is in the temporary directory, the cache location is shared by the test processes on Windows and macOS.
+  const QString disk_cache_directory = temp_dir_.filePath(u"pixmapcache"_s);
+  model_->SetIconDiskCacheDirectory(disk_cache_directory);
+  model_->ReloadSettings();
+
+  Song song;
+  song.Init(u"Title"_s, u"Thumbnail artist"_s, u"Thumbnail album"_s, 123);
+  song.set_mtime(0);
+  song.set_ctime(0);
+  song.set_art_manual(QUrl::fromLocalFile(cover_filename));
+  AddSong(song);
+
+  QModelIndex artist_index;
+  for (int i = 0; i < model_->rowCount(QModelIndex()); ++i) {
+    const QModelIndex idx = model_->index(i, 0, QModelIndex());
+    if (!idx.data(CollectionModel::Role_IsDivider).toBool()) artist_index = idx;
+  }
+  ASSERT_TRUE(artist_index.isValid());
+  const QModelIndex album_index = model_->index(0, 0, artist_index);
+  ASSERT_TRUE(album_index.isValid());
+
+  // Thumbnails for another device pixel ratio are not used, they are loaded again and replaced.
+  const QString cache_key = Song::TextForSource(Song::Source::Collection) + u'/' + album_index.data(CollectionModel::Role_ContainerKey).toString();
+  QPixmap other_pixmap(CollectionModel::kPrettyCoverSize, CollectionModel::kPrettyCoverSize);
+  other_pixmap.setDevicePixelRatio(qGuiApp->devicePixelRatio() * 2);
+  QPixmapCache::insert(cache_key, other_pixmap);
+  {
+    QNetworkDiskCache disk_cache;
+    disk_cache.setCacheDirectory(disk_cache_directory);
+    QNetworkCacheMetaData disk_cache_metadata;
+    disk_cache_metadata.setSaveToDisk(true);
+    disk_cache_metadata.setUrl(QUrl(QString::fromLatin1(QUrl::toPercentEncoding(cache_key))));
+    disk_cache_metadata.setRawHeaders(QNetworkCacheMetaData::RawHeaderList() << qMakePair(QByteArray("collection-thumbnail"), cache_key.toUtf8()));
+    QIODevice *device = disk_cache.prepare(disk_cache_metadata);
+    ASSERT_NE(nullptr, device);
+    QImage other_image(CollectionModel::kPrettyCoverSize / 2, CollectionModel::kPrettyCoverSize / 2, QImage::Format_ARGB32);
+    other_image.fill(Qt::green);
+    other_image.save(device, "XPM");
+    disk_cache.insert(device);
+  }
+
+  // The first request starts loading the cover.
+  QSignalSpy spy_data_changed(&*model_, &CollectionModel::dataChanged);
+  album_index.data(Qt::DecorationRole);
+  QElapsedTimer timer;
+  timer.start();
+  while (spy_data_changed.isEmpty() && timer.elapsed() < 10000) spy_data_changed.wait(100);
+  ASSERT_FALSE(spy_data_changed.isEmpty());
+
+  expect_thumbnail(album_index.data(Qt::DecorationRole).value<QPixmap>());
+
+  // The thumbnail replaced the one for the other device pixel ratio in the disk cache in the temporary directory.
+  {
+    QNetworkDiskCache disk_cache;
+    disk_cache.setCacheDirectory(disk_cache_directory);
+    const std::unique_ptr<QIODevice> device(disk_cache.data(QUrl(QString::fromLatin1(QUrl::toPercentEncoding(cache_key)))));
+    ASSERT_TRUE(device);
+    QImage disk_image;
+    ASSERT_TRUE(disk_image.load(&*device, "XPM"));
+    EXPECT_EQ(static_cast<int>(CollectionModel::kPrettyCoverSize * qGuiApp->devicePixelRatio()), disk_image.width());
+  }
+
+  // Without the pixmap cache it comes from the disk cache, where it replaced the thumbnail for the other device pixel ratio.
+  QPixmapCache::clear();
+  expect_thumbnail(album_index.data(Qt::DecorationRole).value<QPixmap>());
+
+}
+
+TEST_F(CollectionModelTest, NoCoverThumbnailUsesDevicePixelRatio) {
+
+  AddSong(u"Title"_s, u"No cover artist"_s, u"No cover album"_s, 123);
+
+  QModelIndex artist_index;
+  for (int i = 0; i < model_->rowCount(QModelIndex()); ++i) {
+    const QModelIndex idx = model_->index(i, 0, QModelIndex());
+    if (!idx.data(CollectionModel::Role_IsDivider).toBool()) artist_index = idx;
+  }
+  ASSERT_TRUE(artist_index.isValid());
+
+  const QPixmap pixmap = model_->index(0, 0, artist_index).data(Qt::DecorationRole).value<QPixmap>();
+  ASSERT_FALSE(pixmap.isNull());
+  EXPECT_DOUBLE_EQ(qGuiApp->devicePixelRatio(), pixmap.devicePixelRatio());
+  EXPECT_EQ(static_cast<int>(CollectionModel::kPrettyCoverSize * qGuiApp->devicePixelRatio()), pixmap.width());
 
 }
 

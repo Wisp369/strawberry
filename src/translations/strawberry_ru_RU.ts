@@ -2,7 +2,18 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="ru_RU" sourcelanguage="en-US">
   <context>
-    <name>About</name>
+    <name>ASXParser</name>
+    <message>
+      <source>ASX playlist is too large</source>
+      <translation>Плейлист ASX слишком велик</translation>
+    </message>
+    <message>
+      <source>Failed to write ASX playlist</source>
+      <translation>Не удалось записать плейлист ASX</translation>
+    </message>
+  </context>
+  <context>
+    <name>AboutDialog</name>
     <message>
       <source>About</source>
       <translation>О программе</translation>
@@ -29,7 +40,7 @@
     </message>
     <message>
       <source>You should have received a copy of the GNU General Public License along with this program.  If not, see %1</source>
-      <translation>Вы должны были получить копию GNU General Public License вместе с этой программой. Если нет, смотрите раздел %1</translation>
+      <translation>Вы должны были получить копию Стандартной общественной лицензии GNU вместе с этой программой. Если нет, см. %1</translation>
     </message>
     <message>
       <source>If you like Strawberry and can make use of it, consider sponsoring or donating.</source>
@@ -53,7 +64,7 @@
     </message>
     <message>
       <source>Clementine contributors</source>
-      <translation>Разработчики Clementine</translation>
+      <translation>Участники Clementine</translation>
     </message>
     <message>
       <source>Thanks to</source>
@@ -62,6 +73,36 @@
     <message>
       <source>Thanks to all the other Amarok and Clementine contributors.</source>
       <translation>Спасибо всем прочим разработчикам Amarok и Clementine.</translation>
+    </message>
+  </context>
+  <context>
+    <name>AcoustidClient</name>
+    <message>
+      <source>Missing AcoustID API key</source>
+      <translation>Отсутствует ключ API AcoustID</translation>
+    </message>
+  </context>
+  <context>
+    <name>AcoustidSettingsPage</name>
+    <message>
+      <source>AcoustID</source>
+      <translation>AcoustID</translation>
+    </message>
+    <message>
+      <source>AcoustID is used to identify songs by their audio fingerprint when fetching tags.</source>
+      <translation>AcoustID используется для идентификации песен по их аудиоотпечатку при получении тегов.</translation>
+    </message>
+    <message>
+      <source>API Credentials</source>
+      <translation>Учётные данные API</translation>
+    </message>
+    <message>
+      <source>Use custom API Key</source>
+      <translation>Использовать собственный ключ API</translation>
+    </message>
+    <message>
+      <source>API key</source>
+      <translation>Ключ API</translation>
     </message>
   </context>
   <context>
@@ -361,10 +402,6 @@
       <translation>Стиль</translation>
     </message>
     <message>
-      <source>Use system theme icons</source>
-      <translation>Использовать системную тему значков</translation>
-    </message>
-    <message>
       <source>Tabbar colors</source>
       <translation>Цвета вкладок</translation>
     </message>
@@ -374,7 +411,7 @@
     </message>
     <message>
       <source>Use custom color</source>
-      <translation>Использовать собственный цвет</translation>
+      <translation>Использовать свой цвет</translation>
     </message>
     <message>
       <source>Use gradient background</source>
@@ -506,19 +543,111 @@
     </message>
     <message>
       <source>Custom color</source>
-      <translation>Собственный цвет</translation>
+      <translation>Свой цвет</translation>
     </message>
     <message>
       <source>Select playlist playing song color:</source>
       <translation>Выбрать цвет активной песни в плейлисте:</translation>
     </message>
     <message>
+      <source>Window</source>
+      <translation>Окно</translation>
+    </message>
+    <message>
+      <source>Window text</source>
+      <translation>Текст окна</translation>
+    </message>
+    <message>
+      <source>Base</source>
+      <translation>Основа</translation>
+    </message>
+    <message>
+      <source>Alternate base</source>
+      <translation>Альтернативная основа</translation>
+    </message>
+    <message>
+      <source>Tooltip base</source>
+      <translation>Основа подсказки</translation>
+    </message>
+    <message>
+      <source>Tooltip text</source>
+      <translation>Текст подсказки</translation>
+    </message>
+    <message>
+      <source>Placeholder text</source>
+      <translation>Текст-заполнитель</translation>
+    </message>
+    <message>
+      <source>Text</source>
+      <translation>Текст</translation>
+    </message>
+    <message>
+      <source>Button</source>
+      <translation>Кнопка</translation>
+    </message>
+    <message>
+      <source>Button text</source>
+      <translation>Текст кнопки</translation>
+    </message>
+    <message>
+      <source>Bright text</source>
+      <translation>Яркий текст</translation>
+    </message>
+    <message>
+      <source>Select color</source>
+      <translation>Выбрать цвет</translation>
+    </message>
+    <message>
       <source>Select background image</source>
       <translation>Выбрать фоновое изображение</translation>
     </message>
     <message>
-      <source>You need to restart Strawberry for this setting to take affect.</source>
-      <translation>Вам необходимо перезапустить Strawberry, чтобы применить эту настройку.</translation>
+      <source>Colors</source>
+      <translation>Цвета</translation>
+    </message>
+    <message>
+      <source>&amp;Use the system default color set</source>
+      <translation>&amp;Использовать системный стандартный набор цветов</translation>
+    </message>
+    <message>
+      <source>Use a custom color set</source>
+      <translation>Использовать свой набор цветов</translation>
+    </message>
+    <message>
+      <source>Set a custom color set suitable for a dark theme</source>
+      <translation>Установить свой набор цветов, подходящий для тёмной темы</translation>
+    </message>
+    <message>
+      <source>Dark mode</source>
+      <translation>Тёмный режим</translation>
+    </message>
+    <message>
+      <source>Reset the custom color set to the system default colors</source>
+      <translation>Сбросить пользовательский набор цветов к системным цветам по умолчанию</translation>
+    </message>
+    <message>
+      <source>Reset to default</source>
+      <translation>Восстановить значения по умолчанию</translation>
+    </message>
+    <message>
+      <source>You might need to restart Strawberry for this setting to fully apply</source>
+      <translation>Возможно, вам потребуется перезапустить Strawberry для применения этой на настройки</translation>
+    </message>
+    <message>
+      <source>You need to restart Strawberry for this setting to take affect</source>
+      <translation>Вам необходимо перезапустить Strawberry, чтобы применить эту настройку</translation>
+    </message>
+    <message>
+      <source>System icons</source>
+      <translation>Системные значки</translation>
+    </message>
+    <message>
+      <source>Changing colors is only supported with some styles</source>
+      <translation>Изменение цветов поддерживается только в некоторых стилях</translation>
+    </message>
+    <message>
+      <source>Dark colors</source>
+      <translation>Тёмные цвета</translation>
     </message>
   </context>
   <context>
@@ -581,7 +710,7 @@
     </message>
     <message>
       <source>Use playbin3 when available</source>
-      <translation>Использовать playbin3 при наличии</translation>
+      <translation>Использовать Playbin3 при наличии</translation>
     </message>
     <message>
       <source>Enable HTTP/2 for streaming</source>
@@ -698,6 +827,22 @@
     <message>
       <source>You need to restart Strawberry for this setting to take affect</source>
       <translation>Вам необходимо перезапустить Strawberry, чтобы применить эту настройку</translation>
+    </message>
+    <message>
+      <source>Map the volume slider to a decibel scale so that perceived loudness changes evenly. Each 1% step equals 0.5 dB, 100% is 0 dB and 0% is silence.</source>
+      <translation>Привязать ползунок громкости к шкале в децибелах, чтобы изменение воспринимаемой громкости было равномерным. Каждый шаг в 1% соответствует 0,5 дБ, 100% — это 0 дБ, а 0% — это тишина.</translation>
+    </message>
+    <message>
+      <source>Exponential volume scaling</source>
+      <translation>Экспоненциальная шкала громкости</translation>
+    </message>
+    <message>
+      <source>Device warm-up</source>
+      <translation>Прогрев устройства</translation>
+    </message>
+    <message>
+      <source>Delay between opening the audio device and starting playback, to avoid the start of the track being cut off while the device (DAC) is still becoming ready.  Set to 0 to disable.</source>
+      <translation>Задержка перед воспроизведением после открытия аудиоустройства. Предотвращает обрезание начала трека, пока устройство (ЦАП) подготавливается к работе. Установите 0 для отключения.</translation>
     </message>
   </context>
   <context>
@@ -852,6 +997,10 @@
     <message>
       <source>Error while setting CDDA device to pause state.</source>
       <translation>Ошибка при установке устройства CDDA в состояние паузы.</translation>
+    </message>
+    <message>
+      <source>The &apos;track&apos; format is not supported by GStreamer.</source>
+      <translation>Формат &apos;track&apos; не поддерживается GStreamer.</translation>
     </message>
     <message>
       <source>Error while querying CDDA tracks.</source>
@@ -1029,9 +1178,9 @@
     </message>
   </context>
   <context>
-    <name>CollectionLibrary</name>
+    <name>CollectionManager</name>
     <message>
-      <source>Support for sort tags artist, album, album artist, title, composer, and performer</source>
+      <source>Support for sort tags artist, album, album artist, title, composer and performer</source>
       <translation>Поддержка сортировки тегов артиста, альбома, исполнителя альбома, названия, композитора и исполнителя</translation>
     </message>
     <message>
@@ -1136,9 +1285,7 @@ If there are no matches then it will use the largest image in the directory.</so
     </message>
     <message>
       <source>Skip leading articles (&quot;the&quot;, &quot;a&quot;, &quot;an&quot;) when sorting artists, composers and performers</source>
-      <translation>Опускать начальные артикли («the», «a», «an») при сортировке артистов, композиторов и исполнителей
-
-Не учитывать</translation>
+      <translation>Опускать начальные артикли («the», «a», «an») при сортировке артистов, композиторов и исполнителей</translation>
     </message>
     <message>
       <source>Skip leading articles (&quot;the&quot;, &quot;a&quot;, &quot;an&quot;) when sorting albums</source>
@@ -1214,15 +1361,7 @@ If there are no matches then it will use the largest image in the directory.</so
     </message>
   </context>
   <context>
-    <name>CollectionView</name>
-    <message>
-      <source>Your collection is empty!</source>
-      <translation>Ваша фонотека пуста!</translation>
-    </message>
-    <message>
-      <source>Click here to add some music</source>
-      <translation>Нажмите сюда для добавления музыки</translation>
-    </message>
+    <name>CollectionTreeView</name>
     <message>
       <source>Append to current playlist</source>
       <translation>Добавить в текущий плейлист</translation>
@@ -1246,6 +1385,17 @@ If there are no matches then it will use the largest image in the directory.</so
     <message>
       <source>Search for this</source>
       <translation>Поиск этого</translation>
+    </message>
+  </context>
+  <context>
+    <name>CollectionView</name>
+    <message>
+      <source>Your collection is empty!</source>
+      <translation>Ваша фонотека пуста!</translation>
+    </message>
+    <message>
+      <source>Click here to add some music</source>
+      <translation>Нажмите сюда для добавления музыки</translation>
     </message>
     <message>
       <source>Organize files...</source>
@@ -1802,6 +1952,22 @@ If there are no matches then it will use the largest image in the directory.</so
       <source>Embedded album cover art (%1)</source>
       <translation>Встроенная обложка альбома (%1)</translation>
     </message>
+    <message>
+      <source>API Credentials</source>
+      <translation>Учётные данные API</translation>
+    </message>
+    <message>
+      <source>Use custom API credentials</source>
+      <translation>Использовать собственные учётные данные API</translation>
+    </message>
+    <message>
+      <source>Client ID</source>
+      <translation>ИД клиента</translation>
+    </message>
+    <message>
+      <source>Client secret</source>
+      <translation>Секретный ключ клиента</translation>
+    </message>
   </context>
   <context>
     <name>CueParser</name>
@@ -2043,6 +2209,13 @@ If there are no matches then it will use the largest image in the directory.</so
     </message>
   </context>
   <context>
+    <name>DiscogsCoverProvider</name>
+    <message>
+      <source>Missing Discogs client ID and/or client secret</source>
+      <translation>Отсутствует идентификатор клиента Discogs и/или секретный ключ</translation>
+    </message>
+  </context>
+  <context>
     <name>DiscordRichPresence</name>
     <message>
       <source>on </source>
@@ -2073,7 +2246,61 @@ If there are no matches then it will use the largest image in the directory.</so
     </message>
   </context>
   <context>
-    <name>EditTagDialog</name>
+    <name>LyricsTab</name>
+    <message>
+      <source>Complete lyrics automatically</source>
+      <translation>Заполнять тексты песен автоматически</translation>
+    </message>
+    <message>
+      <source>Lyrics</source>
+      <translation>Текст песни</translation>
+    </message>
+  </context>
+  <context>
+    <name>SongEditor</name>
+    <message>
+      <source>(different across multiple songs)</source>
+      <translation>(различные для нескольких песен)</translation>
+    </message>
+    <message>
+      <source>Lyrics</source>
+      <translation>Текст песни</translation>
+    </message>
+    <message>
+      <source>Previous</source>
+      <translation>Предыдущий</translation>
+    </message>
+    <message>
+      <source>Next</source>
+      <translation>Следующий</translation>
+    </message>
+    <message>
+      <source>Saving tracks</source>
+      <translation>Сохранение треков</translation>
+    </message>
+    <message>
+      <source>Could not write metadata to %1</source>
+      <translation>Не удалось записать метаданные в %1</translation>
+    </message>
+    <message>
+      <source>Could not write metadata to %1: %2</source>
+      <translation>Не удалось записать метаданные в %1: %2</translation>
+    </message>
+    <message>
+      <source>Loading tracks</source>
+      <translation>Загрузка композиций</translation>
+    </message>
+    <message>
+      <source>loading...</source>
+      <translation>загружается…</translation>
+    </message>
+    <message>
+      <source>Not found.</source>
+      <translation>Не найдено.</translation>
+    </message>
+  </context>
+  <context>
+    <name>TagEditor</name>
     <message>
       <source>Edit track information</source>
       <translation>Правка сведений о треке</translation>
@@ -2730,6 +2957,13 @@ If there are no matches then it will use the largest image in the directory.</so
     </message>
   </context>
   <context>
+    <name>GeniusLyricsProvider</name>
+    <message>
+      <source>Missing Genius client ID and/or client secret</source>
+      <translation>Отсутствует идентификатор клиента Genius и/или секретный ключ</translation>
+    </message>
+  </context>
+  <context>
     <name>GioLister</name>
     <message>
       <source>Mount point</source>
@@ -3004,6 +3238,10 @@ If there are no matches then it will use the largest image in the directory.</so
       <source>Separate albums by grouping tag</source>
       <translation>Разделять альбому по тегу группировки</translation>
     </message>
+    <message>
+      <source>Original year - Album - Disc</source>
+      <translation>Год оригинала - Альбом - Диск</translation>
+    </message>
   </context>
   <context>
     <name>GstEngine</name>
@@ -3013,77 +3251,11 @@ If there are no matches then it will use the largest image in the directory.</so
     </message>
   </context>
   <context>
-    <name>LastFMImport</name>
-    <message>
-      <source>Missing username, please login to last.fm first!</source>
-      <translation>Отсутствует имя пользователя, пожалуйста, сперва авторизируйтесь в Last.fm!</translation>
-    </message>
-  </context>
-  <context>
-    <name>LastFMImportDialog</name>
-    <message>
-      <source>Import data from last.fm</source>
-      <translation>Импорт данных из Last.fm</translation>
-    </message>
-    <message>
-      <source>Choose data to import from last.fm</source>
-      <translation>Выберите данные для импорта из Last.fm</translation>
-    </message>
-    <message>
-      <source>Last played</source>
-      <translation>Последний раз</translation>
-    </message>
-    <message>
-      <source>Play counts</source>
-      <translation>Счётчики прослушивания</translation>
-    </message>
-    <message>
-      <source>Warning: Play counts and last played from last.fm will completely replace the same data for the matched songs. Play counts will replace the data based on artist and song title for the same albums! Please backup your database before you start.</source>
-      <translation>Предупреждение: Счётчики прослушиваний и последние проигрывания с Last.fm полностью заменят те же данные в соответствующих песнях. Счётчики прослушиваний заменят данные, основанные на артисте и названии песни для тех же альбомов! Пожалуйста, сделайте резервную копию вашей базы данных перед запуском.</translation>
-    </message>
-    <message>
-      <source>Go!</source>
-      <translation>Пуск!</translation>
-    </message>
-    <message>
-      <source>Close</source>
-      <translation>Закрыть</translation>
-    </message>
-    <message>
-      <source>Cancel</source>
-      <translation>Отмена</translation>
-    </message>
-    <message>
-      <source>Receiving initial data from last.fm...</source>
-      <translation>Получение исходных данных от Last.fm…</translation>
-    </message>
-    <message>
-      <source>Receiving playcount for %1 songs and last played for %2 songs.</source>
-      <translation>Получение счётчиков прослушивания для %1 песен и последнее прослушивание для %2 песен.</translation>
-    </message>
-    <message>
-      <source>Receiving last played for %1 songs.</source>
-      <translation>Получение последнего прослушивание для %1 песен.</translation>
-    </message>
-    <message>
-      <source>Receiving playcounts for %1 songs.</source>
-      <translation>Получение счётчиков прослушивания для %1 песен.</translation>
-    </message>
-    <message>
-      <source>Playcounts for %1 songs and last played for %2 songs received.</source>
-      <translation>Получены счётчики прослушивания для %1 песен и последнее прослушивание для %2 песен.</translation>
-    </message>
-    <message>
-      <source>Last played for %1 songs received.</source>
-      <translation>Последнее прослушивание для %1 песен получено.</translation>
-    </message>
-    <message>
-      <source>Playcounts for %1 songs received.</source>
-      <translation>Получены счётчики прослушивания для %1 песен.</translation>
-    </message>
-  </context>
-  <context>
     <name>LastFMScrobbler</name>
+    <message>
+      <source>Missing Last.fm API key and/or API secret</source>
+      <translation>Отсутствует ключ API Last.fm и/или секретный ключ API</translation>
+    </message>
     <message>
       <source>%1 Scrobbler Authentication</source>
       <translation>Аутентификация скробблера %1</translation>
@@ -3118,6 +3290,13 @@ If there are no matches then it will use the largest image in the directory.</so
     </message>
   </context>
   <context>
+    <name>LastFmCoverProvider</name>
+    <message>
+      <source>Missing Last.fm API key and/or API secret</source>
+      <translation>Отсутствует ключ API Last.fm и/или секретный ключ API</translation>
+    </message>
+  </context>
+  <context>
     <name>LastPlayedItemDelegate</name>
     <message>
       <source>Never</source>
@@ -3133,6 +3312,10 @@ If there are no matches then it will use the largest image in the directory.</so
   </context>
   <context>
     <name>ListenBrainzScrobbler</name>
+    <message>
+      <source>Missing ListenBrainz client ID and/or client secret</source>
+      <translation>Отсутствует идентификатор клиента ListenBrainz и/или секретный ключ</translation>
+    </message>
     <message>
       <source>Unable to scrobble %1 - %2 because of error: %3</source>
       <translation>Не удаётся заскробблить %1 — %2 из-за ошибки: %3</translation>
@@ -3214,6 +3397,22 @@ If there are no matches then it will use the largest image in the directory.</so
     <message>
       <source>Authentication failed</source>
       <translation>Ошибка аутентификации</translation>
+    </message>
+    <message>
+      <source>API Credentials</source>
+      <translation>Учётные данные API</translation>
+    </message>
+    <message>
+      <source>Use custom API credentials</source>
+      <translation>Использовать собственные учётные данные API</translation>
+    </message>
+    <message>
+      <source>Client ID</source>
+      <translation>ИД клиента</translation>
+    </message>
+    <message>
+      <source>Client secret</source>
+      <translation>Секретный ключ клиента</translation>
     </message>
   </context>
   <context>
@@ -3345,10 +3544,6 @@ If there are no matches then it will use the largest image in the directory.</so
     <message>
       <source>S&amp;huffle playlist</source>
       <translation>Пере&amp;мешать плейлист</translation>
-    </message>
-    <message>
-      <source>Ctrl+H</source>
-      <translation>Ctrl+H</translation>
     </message>
     <message>
       <source>&amp;Add file...</source>
@@ -3501,10 +3696,6 @@ If there are no matches then it will use the largest image in the directory.</so
     <message>
       <source>Show sidebar</source>
       <translation>Показывать боковую панель</translation>
-    </message>
-    <message>
-      <source>Import data from last.fm...</source>
-      <translation>Импорт данных из Last.fm…</translation>
     </message>
     <message>
       <source>Context</source>
@@ -3738,6 +3929,26 @@ If there are no matches then it will use the largest image in the directory.</so
       <source>Collection rescan notice</source>
       <translation>Уведомление о пересканировании фонотеки</translation>
     </message>
+    <message>
+      <source>Ctrl+Shift+H</source>
+      <translation>Ctrl+Shift+H</translation>
+    </message>
+    <message>
+      <source>Go to last playlist tab</source>
+      <translation>Перейти к последней вкладке плейлиста</translation>
+    </message>
+    <message>
+      <source>Go to active playlist tab</source>
+      <translation>Перейти к активной вкладке плейлиста</translation>
+    </message>
+    <message>
+      <source>Close current playlist tab</source>
+      <translation>Закрыть текущую вкладку плейлиста</translation>
+    </message>
+    <message>
+      <source>Ctrl+B</source>
+      <translation>Ctrl+B</translation>
+    </message>
   </context>
   <context>
     <name>MessageDialog</name>
@@ -3758,25 +3969,10 @@ If there are no matches then it will use the largest image in the directory.</so
     </message>
   </context>
   <context>
-    <name>MoodbarProxyStyle</name>
-    <message>
-      <source>Show moodbar</source>
-      <translation>Показывать индикатор тона</translation>
-    </message>
-    <message>
-      <source>Moodbar style</source>
-      <translation>Стиль индикатора тона</translation>
-    </message>
-  </context>
-  <context>
     <name>MoodbarSettingsPage</name>
     <message>
       <source>Moodbar</source>
       <translation>Индикатор тона</translation>
-    </message>
-    <message>
-      <source>Show a moodbar in the track progress bar</source>
-      <translation>Показывать индикатор тона в полосе прогресса</translation>
     </message>
     <message>
       <source>Moodbar style</source>
@@ -3784,11 +3980,7 @@ If there are no matches then it will use the largest image in the directory.</so
     </message>
     <message>
       <source>Save the .mood files directly in the songs folders</source>
-      <translation>Сохранять файлы тона .mood в папках песен</translation>
-    </message>
-    <message>
-      <source>Enabled</source>
-      <translation>Включено</translation>
+      <translation>Сохранять файлы тона .mood непосредственно в папках песен</translation>
     </message>
   </context>
   <context>
@@ -3823,6 +4015,13 @@ If there are no matches then it will use the largest image in the directory.</so
     <message>
       <source>Error connecting MTP device %1: %2</source>
       <translation>Ошибка подключения устройства MTP %1: %2</translation>
+    </message>
+  </context>
+  <context>
+    <name>MusixmatchLyricsProvider</name>
+    <message>
+      <source>Missing Musixmatch client ID and/or client secret</source>
+      <translation>Отсутствует идентификатор клиента Musixmatch и/или секретный ключ</translation>
     </message>
   </context>
   <context>
@@ -3870,6 +4069,10 @@ If there are no matches then it will use the largest image in the directory.</so
     <message>
       <source>Use proxy settings for streaming</source>
       <translation>Использовать настройки прокси для проигрывания потоков</translation>
+    </message>
+    <message>
+      <source>Only HTTP proxy is supported for streaming.</source>
+      <translation>Для потоковой передачи поддерживается только HTTP-прокси.</translation>
     </message>
   </context>
   <context>
@@ -4105,7 +4308,7 @@ If there are no matches then it will use the largest image in the directory.</so
     </message>
     <message>
       <source>Enable Rich Presence</source>
-      <translation>Включить режим Rich Presence</translation>
+      <translation>Включить статус активности Rich Presence</translation>
     </message>
     <message>
       <source>&quot;Listening to...&quot;</source>
@@ -4126,6 +4329,18 @@ If there are no matches then it will use the largest image in the directory.</so
   </context>
   <context>
     <name>OAuthenticator</name>
+    <message>
+      <source>Missing client ID</source>
+      <translation>Отсутствует идентификатор клиента</translation>
+    </message>
+    <message>
+      <source>Missing client secret</source>
+      <translation>Отсутствует секретный ключ клиента</translation>
+    </message>
+    <message>
+      <source>Invalid redirect URL</source>
+      <translation>Неверный URL-адрес перенаправления</translation>
+    </message>
     <message>
       <source>Authentication</source>
       <translation>Аутентификация</translation>
@@ -4194,6 +4409,14 @@ If there are no matches then it will use the largest image in the directory.</so
       <translation>Громкость %1%</translation>
     </message>
     <message>
+      <source>Muted</source>
+      <translation>Звук отключён</translation>
+    </message>
+    <message>
+      <source>Unmuted</source>
+      <translation>Звук включён</translation>
+    </message>
+    <message>
       <source>Don&apos;t shuffle</source>
       <translation>Не перемешивать</translation>
     </message>
@@ -4234,8 +4457,19 @@ If there are no matches then it will use the largest image in the directory.</so
       <translation>Стоп после каждого трека</translation>
     </message>
     <message>
-      <source>Intro tracks</source>
-      <translation>Вступительные треки</translation>
+      <source>Scan tracks</source>
+      <translation>Сканировать треки</translation>
+    </message>
+  </context>
+  <context>
+    <name>OpenTidalCoverProvider</name>
+    <message>
+      <source>Missing OpenTidal client ID and/or client secret.</source>
+      <translation>Отсутствует идентификатор клиента OpenTidal и/или секретный ключ.</translation>
+    </message>
+    <message>
+      <source>Authentication failed: %1</source>
+      <translation>Ошибка аутентификации: %1</translation>
     </message>
   </context>
   <context>
@@ -4451,7 +4685,7 @@ If there are no matches then it will use the largest image in the directory.</so
     </message>
     <message>
       <source>Show above status bar</source>
-      <translation>Показать над строкой состояния</translation>
+      <translation>Выводить над строкой состояния</translation>
     </message>
   </context>
   <context>
@@ -4689,6 +4923,22 @@ If there are no matches then it will use the largest image in the directory.</so
       <translation>&amp;Заблокировать оценку</translation>
     </message>
     <message>
+      <source>Sor&amp;t</source>
+      <translation>Сортиро&amp;вка</translation>
+    </message>
+    <message>
+      <source>&amp;Ascending</source>
+      <translation>По &amp;возрастанию</translation>
+    </message>
+    <message>
+      <source>&amp;Descending</source>
+      <translation>По &amp;убыванию</translation>
+    </message>
+    <message>
+      <source>&amp;Clear sorting</source>
+      <translation>&amp;Очистить сортировку</translation>
+    </message>
+    <message>
       <source>&amp;Align text</source>
       <translation>&amp;Выравнивание текста</translation>
     </message>
@@ -4898,10 +5148,6 @@ If there are no matches then it will use the largest image in the directory.</so
       <translation>Стоп после каждого трека</translation>
     </message>
     <message>
-      <source>Intro tracks</source>
-      <translation>Вступительные треки</translation>
-    </message>
-    <message>
       <source>Don&apos;t shuffle</source>
       <translation>Не перемешивать</translation>
     </message>
@@ -4920,6 +5166,10 @@ If there are no matches then it will use the largest image in the directory.</so
     <message>
       <source>Shuffle grouping</source>
       <translation>Перемешать группировка</translation>
+    </message>
+    <message>
+      <source>Scan tracks</source>
+      <translation>Сканировать треки</translation>
     </message>
   </context>
   <context>
@@ -5011,6 +5261,26 @@ If there are no matches then it will use the largest image in the directory.</so
     <message>
       <source>Write metadata when saving playlists</source>
       <translation>Записывать метаданные при сохранении плейлистов</translation>
+    </message>
+    <message>
+      <source>Scan mode</source>
+      <translation>Режим сканирования</translation>
+    </message>
+    <message>
+      <source>Playing time (seconds)</source>
+      <translation>Время проигрывания (секунды)</translation>
+    </message>
+    <message>
+      <source>The time played before and after the position time selected in seconds (0 for playing the complete track)</source>
+      <translation>Время воспроизведения до и после выбранной позиции в секундах (0 для воспроизведения всего трека)</translation>
+    </message>
+    <message>
+      <source>Interest position (percent of track length)</source>
+      <translation>Интересующая позиция (в процентах от длины дорожки)</translation>
+    </message>
+    <message>
+      <source>The position time reference selected in percent of the track length</source>
+      <translation>Временная привязка местоположения, выбранная в процентах от длины дорожки</translation>
     </message>
   </context>
   <context>
@@ -5702,10 +5972,6 @@ Are you sure you want to continue?</source>
       <translation>Включить</translation>
     </message>
     <message>
-      <source>Authentication</source>
-      <translation>Аутентификация</translation>
-    </message>
-    <message>
       <source>App ID</source>
       <translation>ИД приложения</translation>
     </message>
@@ -5754,16 +6020,16 @@ Are you sure you want to continue?</source>
       <translation>Конфигурация не завершена</translation>
     </message>
     <message>
-      <source>Missing app id. Please fetch credentials first.</source>
-      <translation>Отсутствует идентификатор приложения. Пожалуйста, сначала получите учётные данные.</translation>
+      <source>Missing app id. Please fetch API credentials first.</source>
+      <translation>Отсутствует идентификатор приложения. Пожалуйста, сначала получите учётные данные API.</translation>
     </message>
     <message>
-      <source>Missing app secret. Please fetch credentials first.</source>
-      <translation>Отсутствует секретный ключ приложения. Пожалуйста, сначала получите учётные данные.</translation>
+      <source>Missing app secret. Please fetch API credentials first.</source>
+      <translation>Отсутствует секретный ключ приложения. Пожалуйста, сначала получите учётные данные API.</translation>
     </message>
     <message>
-      <source>Missing private key. Please fetch credentials first.</source>
-      <translation>Отсутствует закрытый ключ. Пожалуйста, сначала получите учётные данные.</translation>
+      <source>Missing private key. Please fetch API credentials first.</source>
+      <translation>Отсутствует закрытый ключ. Пожалуйста, сначала получите учётные данные API.</translation>
     </message>
     <message>
       <source>Authentication failed</source>
@@ -5774,20 +6040,16 @@ Are you sure you want to continue?</source>
       <translation>Получение…</translation>
     </message>
     <message>
-      <source>Credentials fetched</source>
-      <translation>Учётные данные получены</translation>
+      <source>API credentials fetched</source>
+      <translation>Учётные данные API получены</translation>
     </message>
     <message>
-      <source>Credentials have been successfully fetched. Click Login to authenticate via your browser.</source>
-      <translation>Учётные данные успешно получены. Нажмите «Войти», чтобы пройти аутентификацию через ваш браузер.</translation>
+      <source>API credentials have been successfully fetched. Click Login to authenticate via your browser.</source>
+      <translation>Учётные данные API успешно получены. Нажмите «Войти», чтобы пройти аутентификацию через ваш браузер.</translation>
     </message>
     <message>
       <source>Credential fetch failed</source>
       <translation>Не удалось получить учётные данные</translation>
-    </message>
-    <message>
-      <source>Fetch Credentials</source>
-      <translation>Получить учётные данные</translation>
     </message>
     <message>
       <source>Remove (Remastered), etc from song titles</source>
@@ -5800,6 +6062,14 @@ Are you sure you want to continue?</source>
     <message>
       <source>Automatically fetch app ID, app secret and private key from Qobuz web player</source>
       <translation>Автоматически получить идентификатор приложения, секретный ключ приложения и закрытый ключ из веб-плеера Qobuz</translation>
+    </message>
+    <message>
+      <source>API Credentials</source>
+      <translation>Учётные данные API</translation>
+    </message>
+    <message>
+      <source>Fetch API Credentials</source>
+      <translation>Получить учётные данные API</translation>
     </message>
   </context>
   <context>
@@ -5865,10 +6135,162 @@ Are you sure you want to continue?</source>
     </message>
   </context>
   <context>
+    <name>RadioBrowserSearchModel</name>
+    <message>
+      <source>Name</source>
+      <translation>Имя</translation>
+    </message>
+    <message>
+      <source>Country</source>
+      <translation>Страна</translation>
+    </message>
+    <message>
+      <source>Tags</source>
+      <translation>Теги</translation>
+    </message>
+    <message>
+      <source>Codec</source>
+      <translation>Кодек</translation>
+    </message>
+  </context>
+  <context>
+    <name>RadioBrowserSearchView</name>
+    <message>
+      <source>Load more...</source>
+      <translation>Загрузить больше…</translation>
+    </message>
+    <message>
+      <source>Search for radio stations using radio-browser.info</source>
+      <translation>Поиск радиостанций с помощью radio-browser.info</translation>
+    </message>
+    <message>
+      <source>Search radio stations...</source>
+      <translation>Поиск радиостанций…</translation>
+    </message>
+    <message>
+      <source>All countries</source>
+      <translation>Все страны</translation>
+    </message>
+    <message>
+      <source>By votes</source>
+      <translation>По голосам</translation>
+    </message>
+    <message>
+      <source>By clicks</source>
+      <translation>По щелчкам</translation>
+    </message>
+    <message>
+      <source>By name</source>
+      <translation>По имени</translation>
+    </message>
+    <message>
+      <source>By bitrate</source>
+      <translation>По битрейту</translation>
+    </message>
+    <message>
+      <source>Searching...</source>
+      <translation>Поиск…</translation>
+    </message>
+    <message>
+      <source>No stations found.</source>
+      <translation>Станции не найдены.</translation>
+    </message>
+    <message>
+      <source>%1 stations found</source>
+      <translation>Найдено станций: %1</translation>
+    </message>
+    <message>
+      <source>Append to current playlist</source>
+      <translation>Добавить в текущий плейлист</translation>
+    </message>
+  </context>
+  <context>
+    <name>RadioBrowserService</name>
+    <message>
+      <source>No Radio Browser server available.</source>
+      <translation>Сервер Radio Browser не доступен.</translation>
+    </message>
+    <message>
+      <source>Searching Radio Browser</source>
+      <translation>Поиск в Radio Browser</translation>
+    </message>
+    <message>
+      <source>Radio Browser search failed: %1</source>
+      <translation>Не удалось выполнить поиск в Radio Browser: %1</translation>
+    </message>
+  </context>
+  <context>
     <name>RadioParadiseService</name>
     <message>
       <source>Getting %1 channels</source>
       <translation>Получение каналов %1</translation>
+    </message>
+  </context>
+  <context>
+    <name>RadioSettingsPage</name>
+    <message>
+      <source>Radios</source>
+      <translation>Радио</translation>
+    </message>
+    <message>
+      <source>SomaFM</source>
+      <translation>SomaFM</translation>
+    </message>
+    <message>
+      <source>Stream quality:</source>
+      <translation>Качество потока:</translation>
+    </message>
+    <message>
+      <source>Radio Browser</source>
+      <translation>Radio Browser</translation>
+    </message>
+    <message>
+      <source>Search results limit:</source>
+      <translation>Предел результатов поиска:</translation>
+    </message>
+    <message>
+      <source>Hide broken stations</source>
+      <translation>Скрывать нерабочие станции</translation>
+    </message>
+    <message>
+      <source>Default sort order:</source>
+      <translation>Сортировка по умолчанию:</translation>
+    </message>
+    <message>
+      <source>Default country:</source>
+      <translation>Страна по умолчанию:</translation>
+    </message>
+    <message>
+      <source>All countries</source>
+      <translation>Все страны</translation>
+    </message>
+    <message>
+      <source>Highest</source>
+      <translation>Самое высокое</translation>
+    </message>
+    <message>
+      <source>High</source>
+      <translation>Высокое</translation>
+    </message>
+    <message>
+      <source>Low</source>
+      <translation>Низкое</translation>
+    </message>
+    <message>
+      <source>By votes</source>
+      <translation>По голосам</translation>
+    </message>
+    <message>
+      <source>By clicks</source>
+      <translation>По щелчкам</translation>
+    </message>
+    <message>
+      <source>By name</source>
+      <translation>По имени</translation>
+    </message>
+    <message>
+      <source>By bitrate</source>
+      <translation>По битрейту</translation>
     </message>
   </context>
   <context>
@@ -5903,6 +6325,14 @@ Are you sure you want to continue?</source>
     <message>
       <source>Form</source>
       <translation>Форма</translation>
+    </message>
+    <message>
+      <source>Channels</source>
+      <translation>Каналы</translation>
+    </message>
+    <message>
+      <source>Radio Browser</source>
+      <translation>Radio Browser</translation>
     </message>
   </context>
   <context>
@@ -6169,6 +6599,18 @@ Are you sure you want to continue?</source>
       <source>Spotify</source>
       <translation>Spotify</translation>
     </message>
+    <message>
+      <source>Use custom API credentials</source>
+      <translation>Использовать собственные учётные данные API</translation>
+    </message>
+    <message>
+      <source>Client ID:</source>
+      <translation>ИД клиента:</translation>
+    </message>
+    <message>
+      <source>Client secret:</source>
+      <translation>Секретный ключ клиента:</translation>
+    </message>
   </context>
   <context>
     <name>SettingsDialog</name>
@@ -6294,11 +6736,11 @@ Are you sure you want to continue?</source>
     </message>
     <message>
       <source>%1 songs found (showing %2)</source>
-      <translation>Найдено %1 песен (отображается %2)</translation>
+      <translation>Найдено песен: %1 (отображается %2)</translation>
     </message>
     <message>
       <source>%1 songs found</source>
-      <translation>Найдено %1 песен</translation>
+      <translation>Найдено песен: %1</translation>
     </message>
   </context>
   <context>
@@ -6460,45 +6902,6 @@ Are you sure you want to continue?</source>
     </message>
   </context>
   <context>
-    <name>SnapDialog</name>
-    <message>
-      <source>Strawberry is running as a Snap</source>
-      <translation>Strawberry работает через Snap</translation>
-    </message>
-    <message>
-      <source>It is detected that Strawberry is running as a Snap</source>
-      <translation>Обнаружено, что Strawberry работает через Snap</translation>
-    </message>
-    <message>
-      <source>Strawberry is slower, and has restrictions when running as a Snap. Accessing the root filesystem (/) will not work. There also might be other restrictions such as accessing certain devices or network shares.</source>
-      <translation>Strawberry работает медленно и ограниченно при запуске через Snap. Доступ к корневой файловой системе (/) не будет работать. Также могут существовать другие ограничения, связанные с доступом к определённым устройствам или общим сетевым ресурсам.</translation>
-    </message>
-    <message>
-      <source>For Ubuntu there is an official PPA repository available at %1.</source>
-      <translation>Для Ubuntu доступен официальный репозиторий PPA в %1.</translation>
-    </message>
-    <message>
-      <source>Official releases are available for Debian and Ubuntu which also work on most of their derivatives. See %1 for more information.</source>
-      <translation>Официальные выпуски доступны для Debian и Ubuntu, они также работают с большинством их производных. См. подробности на %1.</translation>
-    </message>
-    <message>
-      <source>For a better experience please consider the other options above.</source>
-      <translation>Для лучшего опыта, пожалуйста, рассмотрите другие варианты выше.</translation>
-    </message>
-    <message>
-      <source>Copy your strawberry.conf and strawberry.db from your ~/snap directory to avoid losing configuration before you uninstall the snap:</source>
-      <translation>Скопируйте ваши strawberry.conf и strawberry.db из вашего каталога ~/snap, чтобы избежать потери настроек, перед удалением snap:</translation>
-    </message>
-    <message>
-      <source>Uninstall the snap with:</source>
-      <translation>Удалить Snap с помощью:</translation>
-    </message>
-    <message>
-      <source>Install strawberry through PPA:</source>
-      <translation>Установить Strawberry через PPA:</translation>
-    </message>
-  </context>
-  <context>
     <name>SomaFMService</name>
     <message>
       <source>Getting %1 channels</source>
@@ -6636,6 +7039,10 @@ Are you sure you want to continue?</source>
   <context>
     <name>SpotifyService</name>
     <message>
+      <source>Missing Spotify client ID and/or client secret</source>
+      <translation>Отсутствует идентификатор клиента Spotify и/или секретный ключ</translation>
+    </message>
+    <message>
       <source>Not authenticated with Spotify.</source>
       <translation>Не выполнена аутентификация в Spotify.</translation>
     </message>
@@ -6649,10 +7056,6 @@ Are you sure you want to continue?</source>
     <message>
       <source>Enable</source>
       <translation>Включить</translation>
-    </message>
-    <message>
-      <source>Basic authentication</source>
-      <translation>Основная аутентификация</translation>
     </message>
     <message>
       <source>Authenticate</source>
@@ -6702,6 +7105,26 @@ Are you sure you want to continue?</source>
       <source>Remove (Remastered), etc from song titles</source>
       <translation>Удалять (Remastered) и прочее из названий песен</translation>
     </message>
+    <message>
+      <source>Authentication</source>
+      <translation>Аутентификация</translation>
+    </message>
+    <message>
+      <source>Use custom API credentials</source>
+      <translation>Использовать собственные учётные данные API</translation>
+    </message>
+    <message>
+      <source>Client ID</source>
+      <translation>ИД клиента</translation>
+    </message>
+    <message>
+      <source>Client secret</source>
+      <translation>Секретный ключ клиента</translation>
+    </message>
+    <message>
+      <source>API Credentials</source>
+      <translation>Учётные данные API</translation>
+    </message>
   </context>
   <context>
     <name>StreamingCollectionView</name>
@@ -6712,26 +7135,6 @@ Are you sure you want to continue?</source>
     <message>
       <source>Click here to retrieve music</source>
       <translation>Щёлкните сюда, чтобы получить музыку</translation>
-    </message>
-    <message>
-      <source>Append to current playlist</source>
-      <translation>Добавить в текущий плейлист</translation>
-    </message>
-    <message>
-      <source>Replace current playlist</source>
-      <translation>Заменить текущий плейлист</translation>
-    </message>
-    <message>
-      <source>Open in new playlist</source>
-      <translation>Открыть в новом плейлисте</translation>
-    </message>
-    <message>
-      <source>Queue track</source>
-      <translation>Добавить трек в очередь</translation>
-    </message>
-    <message>
-      <source>Queue to play next</source>
-      <translation>Добавить в начало очереди</translation>
     </message>
     <message>
       <source>Remove from favorites</source>
@@ -6755,6 +7158,40 @@ Are you sure you want to continue?</source>
     <message>
       <source>Refresh catalogue</source>
       <translation>Обновить каталог</translation>
+    </message>
+  </context>
+  <context>
+    <name>StreamingFavoritesView</name>
+    <message>
+      <source>Streaming Tabs View</source>
+      <translation>Вид вкладок потоков</translation>
+    </message>
+    <message>
+      <source>Artists</source>
+      <translation>Артисты</translation>
+    </message>
+    <message>
+      <source>Albums</source>
+      <translation>Альбомы</translation>
+    </message>
+    <message>
+      <source>Songs</source>
+      <translation>Песни</translation>
+    </message>
+    <message>
+      <source>Search</source>
+      <translation>Поиск</translation>
+    </message>
+    <message>
+      <source>Configure %1...</source>
+      <translation>Настроить %1…</translation>
+    </message>
+  </context>
+  <context>
+    <name>StreamingLibraryView</name>
+    <message>
+      <source>Configure %1...</source>
+      <translation>Настроить %1…</translation>
     </message>
   </context>
   <context>
@@ -6829,40 +7266,6 @@ Are you sure you want to continue?</source>
     <message>
       <source>Group by</source>
       <translation>Группировать по</translation>
-    </message>
-  </context>
-  <context>
-    <name>StreamingSongsView</name>
-    <message>
-      <source>Configure %1...</source>
-      <translation>Настроить %1…</translation>
-    </message>
-  </context>
-  <context>
-    <name>StreamingTabsView</name>
-    <message>
-      <source>Streaming Tabs View</source>
-      <translation>Вид вкладок потоков</translation>
-    </message>
-    <message>
-      <source>Artists</source>
-      <translation>Артисты</translation>
-    </message>
-    <message>
-      <source>Albums</source>
-      <translation>Альбомы</translation>
-    </message>
-    <message>
-      <source>Songs</source>
-      <translation>Песни</translation>
-    </message>
-    <message>
-      <source>Search</source>
-      <translation>Поиск</translation>
-    </message>
-    <message>
-      <source>Configure %1...</source>
-      <translation>Настроить %1…</translation>
     </message>
   </context>
   <context>
@@ -6959,7 +7362,7 @@ Are you sure you want to continue?</source>
     </message>
     <message>
       <source>Use album ID for album covers</source>
-      <translation>Используйте ID альбома для обложек альбомов</translation>
+      <translation>Использовать идентификатор альбома для обложки альбома</translation>
     </message>
     <message>
       <source>Server-side scrobbling</source>
@@ -7023,6 +7426,14 @@ Are you sure you want to continue?</source>
   <context>
     <name>TagFetcher</name>
     <message>
+      <source>Stage: %1</source>
+      <translation>Этап: %1</translation>
+    </message>
+    <message>
+      <source>Reason: %1</source>
+      <translation>Причина: %1</translation>
+    </message>
+    <message>
       <source>Identifying song</source>
       <translation>Определяется песня</translation>
     </message>
@@ -7031,8 +7442,36 @@ Are you sure you want to continue?</source>
       <translation>Получается отпечаток песни</translation>
     </message>
     <message>
+      <source>Generated fingerprint is empty or invalid</source>
+      <translation>Созданный отпечаток пуст или недействителен</translation>
+    </message>
+    <message>
+      <source>Fingerprinting</source>
+      <translation>Создание отпечатка</translation>
+    </message>
+    <message>
+      <source>Fingerprint length: %1</source>
+      <translation>Длина отпечатка: %1</translation>
+    </message>
+    <message>
+      <source>Minimum required length: %1</source>
+      <translation>Минимальная необходимая длина: %1</translation>
+    </message>
+    <message>
       <source>Downloading metadata</source>
       <translation>Загружаются метаданные</translation>
+    </message>
+    <message>
+      <source>No MusicBrainz metadata was found for this track</source>
+      <translation>Для этого трека не найдены метаданные MusicBrainz</translation>
+    </message>
+    <message>
+      <source>MusicBrainz metadata</source>
+      <translation>Метаданные MusicBrainz</translation>
+    </message>
+    <message>
+      <source>Candidate metadata rows: 0</source>
+      <translation>Строк с подходящими метаданными: 0</translation>
     </message>
   </context>
   <context>
@@ -7100,14 +7539,6 @@ Are you sure you want to continue?</source>
       <translation>Включить</translation>
     </message>
     <message>
-      <source>Tidal support is not official and requires a API token from a registered application to work. We can&apos;t help you getting these.</source>
-      <translation>Поддержка Tidal не является официальной и для работы требует токен API из зарегистрированного приложения. Мы не можем помочь вам в его получении.</translation>
-    </message>
-    <message>
-      <source>Authentication</source>
-      <translation>Аутентификация</translation>
-    </message>
-    <message>
       <source>Client ID</source>
       <translation>ИД клиента</translation>
     </message>
@@ -7161,7 +7592,7 @@ Are you sure you want to continue?</source>
     </message>
     <message>
       <source>Append explicit to album title for explicit albums</source>
-      <translation>Добавлять «Explicit» в имена альбомов с нецензурной лексикой</translation>
+      <translation>Добавлять «Explicit» в имена альбомов с матом</translation>
     </message>
     <message>
       <source>Configuration incomplete</source>
@@ -7179,6 +7610,14 @@ Are you sure you want to continue?</source>
       <source>Remove (Remastered), etc from song titles</source>
       <translation>Удалять (Remastered) и прочее из названий песен</translation>
     </message>
+    <message>
+      <source>Use custom client ID</source>
+      <translation>Использовать собственный идентификатор клиента</translation>
+    </message>
+    <message>
+      <source>API Credentials</source>
+      <translation>Учётные данные API</translation>
+    </message>
   </context>
   <context>
     <name>TidalStreamURLRequest</name>
@@ -7191,12 +7630,12 @@ Are you sure you want to continue?</source>
       <translation>Отменено.</translation>
     </message>
     <message>
-      <source>Received URL with %1 encrypted stream from Tidal. Strawberry does not currently support encrypted streams.</source>
-      <translation>Получен адрес с шифрованным потоком %1 от Tidal. Strawberry в настоящее время не поддерживает шифрованные потоки.</translation>
+      <source>Received a %1 encrypted stream from Tidal, which Strawberry does not support. Whether Tidal delivers encrypted streams depends on the client ID in use. Try changing the Client ID in the Tidal settings</source>
+      <translation>Получен зашифрованный поток %1 от Tidal, который Strawberry не поддерживает. Поставка зашифрованных потоков Tidal зависит от используемого идентификатора клиента. Попробуйте изменить идентификатор клиента в настройках Tidal</translation>
     </message>
     <message>
-      <source>Received URL with encrypted stream from Tidal. Strawberry does not currently support encrypted streams.</source>
-      <translation>Получен адрес с шифрованным потоком от Tidal. Strawberry в настоящее время не поддерживает шифрованные потоки.</translation>
+      <source>Received an encrypted stream from Tidal, which Strawberry does not support. Whether Tidal delivers encrypted streams depends on the client ID in use. Try changing the Client ID in the Tidal settings</source>
+      <translation>Получен зашифрованный поток от Tidal, который Strawberry не поддерживает. Поставка зашифрованных потоков Tidal зависит от используемого идентификатора клиента. Попробуйте изменить идентификатор клиента в настройках Tidal</translation>
     </message>
   </context>
   <context>
@@ -7204,10 +7643,6 @@ Are you sure you want to continue?</source>
     <message>
       <source>Tag fetcher</source>
       <translation>Сборщик тегов</translation>
-    </message>
-    <message>
-      <source>Sorry</source>
-      <translation>Извините</translation>
     </message>
     <message>
       <source>Strawberry was unable to find results for this file</source>
@@ -7246,6 +7681,10 @@ Are you sure you want to continue?</source>
       <translation>Следующий</translation>
     </message>
     <message>
+      <source>Error</source>
+      <translation>Ошибка</translation>
+    </message>
+    <message>
       <source>Original tags</source>
       <translation>Исходные теги</translation>
     </message>
@@ -7261,6 +7700,10 @@ Are you sure you want to continue?</source>
       <source>Album artist</source>
       <translation>Артист альбома</translation>
     </message>
+    <message>
+      <source>No results</source>
+      <translation>Нет результатов</translation>
+    </message>
   </context>
   <context>
     <name>TrackSlider</name>
@@ -7275,6 +7718,22 @@ Are you sure you want to continue?</source>
     <message>
       <source>Click to toggle between remaining time and total time</source>
       <translation>Щёлкните для переключения между оставшимся и полным временем</translation>
+    </message>
+    <message>
+      <source>Normal</source>
+      <translation>Спокойный</translation>
+    </message>
+    <message>
+      <source>Moodbar</source>
+      <translation>Индикатор тона</translation>
+    </message>
+    <message>
+      <source>Moodbar style</source>
+      <translation>Стиль индикатора тона</translation>
+    </message>
+    <message>
+      <source>Waveform</source>
+      <translation>Форма волны</translation>
     </message>
   </context>
   <context>
@@ -7803,6 +8262,39 @@ Are you sure you want to continue?</source>
     <message>
       <source>Password</source>
       <translation>Пароль</translation>
+    </message>
+  </context>
+  <context>
+    <name>VolumeSlider</name>
+    <message>
+      <source>Muted</source>
+      <translation>Звук отключён</translation>
+    </message>
+  </context>
+  <context>
+    <name>WaveformSettingsPage</name>
+    <message>
+      <source>Waveform</source>
+      <translation>Форма волны</translation>
+    </message>
+    <message>
+      <source>Color</source>
+      <translation>Цвет</translation>
+    </message>
+    <message>
+      <source>Select waveform color</source>
+      <translation>Выбрать цвет формы волны</translation>
+    </message>
+    <message>
+      <source>Save the .waveform files directly in the songs folders</source>
+      <translation>Сохранять файлы .waveform непосредственно в папках песен</translation>
+    </message>
+  </context>
+  <context>
+    <name>XSPFParser</name>
+    <message>
+      <source>Failed to write XSPF playlist</source>
+      <translation>Не удалось записать плейлист XSPF</translation>
     </message>
   </context>
 </TS>

@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2019-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -40,15 +40,15 @@ class QComboBox;
 class QScrollArea;
 class QAbstractButton;
 class QShowEvent;
-class QCloseEvent;
 
 class Player;
-class DeviceFinders;
-class CollectionLibrary;
+class AudioDeviceListers;
+class CollectionManager;
 class CoverProviders;
 class LyricsProviders;
 class AudioScrobbler;
 class StreamingServices;
+class Appearance;
 class GlobalShortcutsManager;
 class SettingsPage;
 
@@ -59,12 +59,13 @@ class SettingsDialog : public QDialog {
 
  public:
   explicit SettingsDialog(const SharedPtr<Player> player,
-                          const SharedPtr<DeviceFinders> device_finders,
-                          const SharedPtr<CollectionLibrary> collection,
+                          const SharedPtr<AudioDeviceListers> audio_device_listers,
+                          const SharedPtr<CollectionManager> collection,
                           const SharedPtr<CoverProviders> cover_providers,
                           const SharedPtr<LyricsProviders> lyrics_providers,
                           const SharedPtr<AudioScrobbler> scrobbler,
                           const SharedPtr<StreamingServices> streaming_services,
+                          const SharedPtr<Appearance> appearance,
 #ifdef HAVE_GLOBALSHORTCUTS
                           GlobalShortcutsManager *global_shortcuts_manager,
 #endif
@@ -82,6 +83,7 @@ class SettingsDialog : public QDialog {
     Scrobbler,
     Covers,
     Lyrics,
+    Acoustid,
     Transcoding,
     Proxy,
     Appearance,
@@ -89,10 +91,13 @@ class SettingsDialog : public QDialog {
     Notifications,
     GlobalShortcuts,
     Moodbar,
+    Waveform,
     Subsonic,
     Tidal,
     Qobuz,
     Spotify,
+    Plex,
+    Jellyfin,
     Radio,
   };
 
@@ -106,7 +111,6 @@ class SettingsDialog : public QDialog {
 
  protected:
   void showEvent(QShowEvent *e) override;
-  void closeEvent(QCloseEvent *e) override;
 
  private:
   struct PageData {

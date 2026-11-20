@@ -7,6 +7,9 @@
 
 #cmakedefine USE_INSTALL_PREFIX
 
+#cmakedefine HAVE_WINPTHREADS
+#cmakedefine HAVE_GETOPT_WIN
+
 #cmakedefine HAVE_BACKTRACE
 #cmakedefine HAVE_ALSA
 #cmakedefine HAVE_PULSE
@@ -15,25 +18,32 @@
 #cmakedefine HAVE_DBUS
 #cmakedefine HAVE_MPRIS2
 #cmakedefine HAVE_UDISKS2
+#cmakedefine HAVE_KWALLET
+#cmakedefine HAVE_GNOME_KEYRING
+#cmakedefine HAVE_LIBSECRET
 #cmakedefine HAVE_AUDIOCD
 #cmakedefine HAVE_MTP
 #cmakedefine HAVE_GPOD
 #cmakedefine HAVE_SPARKLE
 #cmakedefine HAVE_QTSPARKLE
 #cmakedefine HAVE_CHROMAPRINT
-#cmakedefine HAVE_SONGFINGERPRINTING
-#cmakedefine HAVE_MUSICBRAINZ
+#cmakedefine HAVE_SONGTRACKING
+#cmakedefine HAVE_TAGFETCHER
 #cmakedefine HAVE_MOODBAR
 #cmakedefine HAVE_GSTFASTSPECTRUM
+#cmakedefine HAVE_WAVEFORM
 #cmakedefine HAVE_EBUR128
 #cmakedefine HAVE_GLOBALSHORTCUTS
 #cmakedefine HAVE_X11_GLOBALSHORTCUTS
 #cmakedefine HAVE_KGLOBALACCEL_GLOBALSHORTCUTS
+#cmakedefine HAVE_LAYERSHELLQT
 #cmakedefine HAVE_STREAMTAGREADER
 #cmakedefine HAVE_SUBSONIC
 #cmakedefine HAVE_TIDAL
 #cmakedefine HAVE_SPOTIFY
 #cmakedefine HAVE_QOBUZ
+#cmakedefine HAVE_PLEX
+#cmakedefine HAVE_JELLYFIN
 #cmakedefine HAVE_DISCORD_RPC
 
 #cmakedefine HAVE_TAGLIB_DSFFILE

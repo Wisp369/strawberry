@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2023, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2023-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -36,6 +36,9 @@ class SongLyricsComLyricsProvider : public HtmlLyricsProvider {
 
  protected:
   QUrl Url(const LyricsSearchRequest &request) override;
+
+  // songlyrics.com is behind Cloudflare, which challenges the browser user agent, but serves the Strawberry user agent.
+  bool UseFakeUserAgent() const override { return false; }
 
  private:
   static QString StringFixup(QString text);

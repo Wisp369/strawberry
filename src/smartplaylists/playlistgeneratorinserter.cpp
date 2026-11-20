@@ -2,6 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -45,7 +46,17 @@ PlaylistGeneratorInserter::PlaylistGeneratorInserter(SharedPtr<TaskManager> task
       play_now_(false),
       enqueue_(false),
       enqueue_next_(false),
-      is_dynamic_(false) {}
+      cancelled_(false) {}
+
+PlaylistGeneratorInserter::~PlaylistGeneratorInserter() {
+
+  // The inserter is deleted with the playlist, like when the playlist is closed while the items are generated, then the task is not finished by Finished().
+  // A task which was already finished is ignored by the task manager.
+  if (task_id_ != -1) {
+    task_manager_->SetTaskFinished(task_id_);
+  }
+
+}
 
 PlaylistItemPtrList PlaylistGeneratorInserter::Generate(PlaylistGeneratorPtr generator, int dynamic_count) {
 
@@ -66,12 +77,11 @@ void PlaylistGeneratorInserter::Load(Playlist *destination, const int row, const
   play_now_ = play_now;
   enqueue_ = enqueue;
   enqueue_next_ = enqueue_next;
-  is_dynamic_ = generator->is_dynamic();
 
   QObject::connect(&*generator, &PlaylistGenerator::Error, this, &PlaylistGeneratorInserter::Error);
 
   QFuture<PlaylistItemPtrList> future = QtConcurrent::run(PlaylistGeneratorInserter::Generate, generator, dynamic_count);
-  QFutureWatcher<PlaylistItemPtrList> *watcher = new QFutureWatcher<PlaylistItemPtrList>();
+  QFutureWatcher<PlaylistItemPtrList> *watcher = new QFutureWatcher<PlaylistItemPtrList>(this);
   QObject::connect(watcher, &QFutureWatcher<PlaylistItemPtrList>::finished, this, &PlaylistGeneratorInserter::Finished);
   watcher->setFuture(future);
 
@@ -83,13 +93,11 @@ void PlaylistGeneratorInserter::Finished() {
   PlaylistItemPtrList items = watcher->result();
   watcher->deleteLater();
 
-  if (items.isEmpty()) {
-    if (is_dynamic_) {
-      destination_->TurnOffDynamicPlaylist();
-    }
-  }
-  else {
-    destination_->InsertItems(items, row_, play_now_, enqueue_);
+  // The playlist turns off the dynamic playlist when no items were generated, only when it's still the same dynamic playlist.
+  Q_EMIT Generated(items.isEmpty());
+
+  if (!cancelled_ && !items.isEmpty()) {
+    destination_->InsertItems(items, row_, play_now_, enqueue_, enqueue_next_);
   }
 
   task_manager_->SetTaskFinished(task_id_);

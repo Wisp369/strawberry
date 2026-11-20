@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -22,6 +22,7 @@
 #include "config.h"
 
 #include <algorithm>
+#include <utility>
 
 #include <gst/gst.h>
 
@@ -38,8 +39,11 @@
 #include <QString>
 #include <QUrl>
 #include <QEventLoop>
+#include <QMutex>
+#include <QMutexLocker>
 
 #include "includes/shared_ptr.h"
+#include "utilities/strutils.h"
 #include "core/logging.h"
 #include "core/signalchecker.h"
 #include "core/song.h"
@@ -78,16 +82,13 @@ SongLoader::SongLoader(const SharedPtr<UrlHandlers> url_handlers,
       parser_(nullptr),
       state_(State::WaitingForType),
       timeout_(kDefaultTimeout),
-      fakesink_(nullptr),
+      typefind_(nullptr),
       buffer_probe_cb_id_(0),
+      end_of_stream_(false),
       success_(false) {
 
   if (sRawUriSchemes.isEmpty()) {
     sRawUriSchemes << u"udp"_s
-                   << u"mms"_s
-                   << u"mmsh"_s
-                   << u"mmst"_s
-                   << u"mmsu"_s
                    << u"rtsp"_s
                    << u"rtspu"_s
                    << u"rtspt"_s
@@ -98,8 +99,9 @@ SongLoader::SongLoader(const SharedPtr<UrlHandlers> url_handlers,
 
   QObject::connect(timeout_timer_, &QTimer::timeout, this, &SongLoader::Timeout);
 
-  QObject::connect(playlist_parser_, &PlaylistParser::Error, this, &SongLoader::ParserError);
-  QObject::connect(cue_parser_, &CueParser::Error, this, &SongLoader::ParserError);
+  // The parsers emit errors from the thread loading the songs, which can be a concurrent thread, use a direct connection so the errors are added before the loading returns, and the caller can read them.
+  // The playlist parser forwards the errors of all its parsers, the parser used is connected when it's selected instead, otherwise the errors are added twice.
+  QObject::connect(cue_parser_, &CueParser::Error, this, &SongLoader::ParserError, Qt::DirectConnection);
 
 }
 
@@ -110,7 +112,17 @@ SongLoader::~SongLoader() {
 }
 
 void SongLoader::ParserError(const QString &error) {
+  AddError(error);
+}
+
+void SongLoader::AddError(const QString &error) {
+  QMutexLocker l(&mutex_errors_);
   errors_ << error;
+}
+
+QStringList SongLoader::errors() const {
+  QMutexLocker l(&mutex_errors_);
+  return errors_;
 }
 
 SongLoader::Result SongLoader::Load(const QUrl &url) {
@@ -142,7 +154,7 @@ SongLoader::Result SongLoader::LoadFilenamesBlocking() {
     return preload_func_();
   }
   else {
-    errors_ << tr("Preload function was not set for blocking operation.");
+    AddError(tr("Preload function was not set for blocking operation."));
     return Result::Error;
   }
 
@@ -155,7 +167,7 @@ SongLoader::Result SongLoader::LoadLocalPartial(const QString &filename) {
   QFileInfo fileinfo(filename);
 
   if (!fileinfo.exists()) {
-    errors_ << tr("File %1 does not exist.").arg(filename);
+    AddError(tr("File %1 does not exist.").arg(filename));
     return Result::Error;
   }
 
@@ -192,7 +204,7 @@ SongLoader::Result SongLoader::LoadAudioCD() {
   cdda_song_loader->LoadSongs();
   return Result::Success;
 #else
-  errors_ << tr("Missing CDDA playback.");
+  AddError(tr("Missing CDDA playback."));
   return Result::Error;
 #endif
 
@@ -202,7 +214,7 @@ SongLoader::Result SongLoader::LoadAudioCD() {
 
 void SongLoader::AudioCDTracksLoadErrorSlot(const QString &error) {
 
-  errors_ << error;
+  AddError(error);
 
 }
 
@@ -238,22 +250,10 @@ SongLoader::Result SongLoader::LoadLocal(const QString &filename) {
   qLog(Debug) << "Loading local file" << filename;
 
   // Search in the database.
-  const QUrl url = QUrl::fromLocalFile(filename);
-
-  SongList songs = collection_backend_->GetSongsByUrl(url);
+  const SongList songs = CollectionSongs(filename);
   if (!songs.isEmpty()) {
     songs_ = songs;
     return Result::Success;
-  }
-
-  const QString canonical_filepath = QFileInfo(filename).canonicalFilePath();
-  if (!canonical_filepath.isEmpty() && canonical_filepath != filename) {
-    const QUrl canonical_filepath_url = QUrl::fromLocalFile(canonical_filepath);
-    songs = collection_backend_->GetSongsByUrl(canonical_filepath_url);
-    if (!songs.isEmpty()) {
-      songs_ = songs;
-      return Result::Success;
-    }
   }
 
   // It's not in the database, load it asynchronously.
@@ -262,12 +262,28 @@ SongLoader::Result SongLoader::LoadLocal(const QString &filename) {
 
 }
 
+SongList SongLoader::CollectionSongs(const QString &filename) const {
+
+  const SongList songs = collection_backend_->GetSongsByUrl(QUrl::fromLocalFile(filename));
+  if (!songs.isEmpty()) {
+    return songs;
+  }
+
+  const QString canonical_filepath = QFileInfo(filename).canonicalFilePath();
+  if (!canonical_filepath.isEmpty() && canonical_filepath != filename) {
+    return collection_backend_->GetSongsByUrl(QUrl::fromLocalFile(canonical_filepath));
+  }
+
+  return SongList();
+
+}
+
 SongLoader::Result SongLoader::LoadLocalAsync(const QString &filename) {
 
   QFileInfo fileinfo(filename);
 
   if (!fileinfo.exists()) {
-    errors_ << tr("File %1 does not exist.").arg(filename);
+    AddError(tr("File %1 does not exist.").arg(filename));
     return Result::Error;
   }
 
@@ -280,7 +296,7 @@ SongLoader::Result SongLoader::LoadLocalAsync(const QString &filename) {
   // It's a local file, so check if it looks like a playlist. Read the first few bytes.
   QFile file(filename);
   if (!file.open(QIODevice::ReadOnly)) {
-    errors_ << tr("Could not open file %1 for reading: %2").arg(filename, file.errorString());
+    AddError(tr("Could not open file %1 for reading: %2").arg(filename, file.errorString()));
     return Result::Error;
   }
   QByteArray data(file.read(PlaylistParser::kMagicSize));
@@ -293,7 +309,7 @@ SongLoader::Result SongLoader::LoadLocalAsync(const QString &filename) {
   }
 
   if (parser) {  // It's a playlist!
-    QObject::connect(parser, &ParserBase::Error, this, &SongLoader::ParserError, static_cast<Qt::ConnectionType>(Qt::QueuedConnection | Qt::UniqueConnection));
+    QObject::connect(parser, &ParserBase::Error, this, &SongLoader::ParserError, static_cast<Qt::ConnectionType>(Qt::DirectConnection | Qt::UniqueConnection));
     qLog(Debug) << "Parsing using" << parser->name();
     LoadPlaylist(parser, filename);
     return Result::Success;
@@ -313,7 +329,7 @@ SongLoader::Result SongLoader::LoadLocalAsync(const QString &filename) {
       return Result::Success;
     }
     else {
-      errors_ << tr("Could not open CUE file %1 for reading: %2").arg(matching_cue, cue.errorString());
+      AddError(tr("Could not open CUE file %1 for reading: %2").arg(matching_cue, cue.errorString()));
       return Result::Error;
     }
   }
@@ -377,7 +393,7 @@ void SongLoader::LoadPlaylist(ParserBase *parser, const QString &filename) {
     file.close();
   }
   else {
-    errors_ << tr("Could not open playlist file %1 for reading: %2").arg(filename, file.errorString());
+    AddError(tr("Could not open playlist file %1 for reading: %2").arg(filename, file.errorString()));
   }
 
 }
@@ -407,6 +423,20 @@ void SongLoader::LoadLocalDirectory(const QString &filename) {
 
   std::stable_sort(songs_.begin(), songs_.end(), CompareSongs);
 
+  // The files in the collection are loaded as their songs in the collection, in the place of the file, like single files, so a file with a CUE sheet is loaded as all the tracks of the CUE sheet, not as the first track only.
+  SongList songs;
+  songs.reserve(songs_.size());
+  for (const Song &song : std::as_const(songs_)) {
+    const SongList collection_songs = CollectionSongs(song.url().toLocalFile());
+    if (collection_songs.isEmpty()) {
+      songs << song;
+    }
+    else {
+      songs << collection_songs;
+    }
+  }
+  songs_ = songs;
+
   // Load the first song:
   // all songs will be loaded async, but we want the first one in our list to be fully loaded,
   // so if the user has the "Start playing when adding to playlist" preference behaviour set,
@@ -427,8 +457,11 @@ void SongLoader::AddAsRawStream() {
 
 void SongLoader::Timeout() {
 
-  state_ = State::Finished;
+  // If the typefind already finished, StopTypefind() is queued already.
+  if (!SetStateFinished()) return;
+
   success_ = false;
+  AddError(tr("Timed out loading %1.").arg(Utilities::UrlForLog(url_)));
   StopTypefind();
 
 }
@@ -444,7 +477,7 @@ void SongLoader::StopTypefind() {
   timeout_timer_->stop();
 
   if (success_ && parser_) {
-    qLog(Debug) << "Parsing" << url_ << "with" << parser_->name();
+    qLog(Debug) << "Parsing" << Utilities::UrlForLog(url_) << "with" << parser_->name();
 
     // Parse the playlist
     QBuffer buf(&buffer_);
@@ -457,7 +490,7 @@ void SongLoader::StopTypefind() {
 
   }
   else if (success_) {
-    qLog(Debug) << "Loading" << url_ << "as raw stream";
+    qLog(Debug) << "Loading" << Utilities::UrlForLog(url_) << "as raw stream";
 
     // It wasn't a playlist - just put the URL in as a stream
     AddAsRawStream();
@@ -469,7 +502,7 @@ void SongLoader::StopTypefind() {
 
 SongLoader::Result SongLoader::LoadRemote() {
 
-  qLog(Debug) << "Loading remote file" << url_;
+  qLog(Debug) << "Loading remote file" << Utilities::UrlForLog(url_);
 
   // It's not a local file so we have to fetch it to see what it is.
   // We use gstreamer to do this since it handles funky URLs for us (http://, ssh://, etc) and also has typefinder plugins.
@@ -485,7 +518,7 @@ SongLoader::Result SongLoader::LoadRemote() {
   // Create the source element automatically based on the URL
   GstElement *source = gst_element_make_from_uri(GST_URI_SRC, url_.toEncoded().constData(), nullptr, nullptr);
   if (!source) {
-    errors_ << tr("Couldn't create GStreamer source element for %1").arg(url_.toString());
+    AddError(tr("Couldn't create GStreamer source element for %1").arg(Utilities::UrlForLog(url_)));
     return Result::Error;
   }
   gst_bin_add(GST_BIN(&*pipeline), source);
@@ -495,50 +528,50 @@ SongLoader::Result SongLoader::LoadRemote() {
   // Create the other elements and link them up
   GstElement *typefind = gst_element_factory_make("typefind", nullptr);
   if (!typefind) {
-    errors_ << tr("Couldn't create GStreamer typefind element for %1").arg(url_.toString());
+    AddError(tr("Couldn't create GStreamer typefind element for %1").arg(Utilities::UrlForLog(url_)));
     return Result::Error;
   }
   gst_bin_add(GST_BIN(&*pipeline), typefind);
 
-  fakesink_ = gst_element_factory_make("fakesink", nullptr);
-  if (!fakesink_) {
-    errors_ << tr("Couldn't create GStreamer fakesink element for %1").arg(url_.toString());
+  GstElement *fakesink = gst_element_factory_make("fakesink", nullptr);
+  if (!fakesink) {
+    AddError(tr("Couldn't create GStreamer fakesink element for %1").arg(Utilities::UrlForLog(url_)));
     return Result::Error;
   }
-  gst_bin_add(GST_BIN(&*pipeline), fakesink_);
+  gst_bin_add(GST_BIN(&*pipeline), fakesink);
 
-  if (!gst_element_link_many(source, typefind, fakesink_, nullptr)) {
-    errors_ << tr("Couldn't link GStreamer source, typefind and fakesink elements for %1").arg(url_.toString());
+  if (!gst_element_link_many(source, typefind, fakesink, nullptr)) {
+    AddError(tr("Couldn't link GStreamer source, typefind and fakesink elements for %1").arg(Utilities::UrlForLog(url_)));
     return Result::Error;
   }
 
-  // Connect callbacks
   CHECKED_GCONNECT(typefind, "have-type", &TypeFound, this);
   GstBus *bus = gst_pipeline_get_bus(GST_PIPELINE(&*pipeline));
   if (bus) {
     gst_bus_set_sync_handler(bus, BusCallbackSync, this, nullptr);
-    gst_bus_add_watch(bus, BusWatchCallback, this);
     gst_object_unref(bus);
   }
 
-  // Add a probe to the sink so we can capture the data if it's a playlist
-  GstPad *pad = gst_element_get_static_pad(fakesink_, "sink");
+  // Add a probe to the typefind so we can capture the data if it's a playlist.
+  // The probe is before the typefind, since the typefind doesn't pass on the data when it can't find the type.
+  typefind_ = typefind;
+  GstPad *pad = gst_element_get_static_pad(typefind_, "sink");
   if (pad) {
-    buffer_probe_cb_id_ = gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, &DataReady, this, nullptr);
+    buffer_probe_cb_id_ = gst_pad_add_probe(pad, static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM), &DataReady, this, nullptr);
     gst_object_unref(pad);
   }
 
   QEventLoop loop;
   QObject::connect(this, &SongLoader::LoadRemoteFinished, &loop, &QEventLoop::quit);
 
-  // Start "playing"
   pipeline_ = pipeline;
   gst_element_set_state(&*pipeline, GST_STATE_PLAYING);
 
   // Wait until loading is finished
   loop.exec();
 
-  return Result::Success;
+  // The error is added by what finished the loading.
+  return success_ ? Result::Success : Result::Error;
 
 }
 
@@ -556,7 +589,7 @@ void SongLoader::TypeFound(GstElement *typefind, const uint probability, GstCaps
   qLog(Debug) << "Mime type is" << instance->mime_type_;
   if (instance->mime_type_ == u"text/plain"_s || instance->mime_type_ == u"text/uri-list"_s) {
     // Yeah it might be a playlist, let's get some data and have a better look
-    instance->state_ = State::WaitingForMagic;
+    instance->ChangeState(State::WaitingForType, State::WaitingForMagic);
     return;
   }
 
@@ -575,14 +608,22 @@ GstPadProbeReturn SongLoader::DataReady(GstPad *pad, GstPadProbeInfo *info, gpoi
     return GST_PAD_PROBE_OK;
   }
 
+  if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
+    // The typefind doesn't pass on the end of stream when it can't find the type.
+    if (GST_EVENT_TYPE(gst_pad_probe_info_get_event(info)) == GST_EVENT_EOS) {
+      instance->end_of_stream_ = true;
+    }
+    return GST_PAD_PROBE_OK;
+  }
+
   GstBuffer *buffer = gst_pad_probe_info_get_buffer(info);
   GstMapInfo map;
-  gst_buffer_map(buffer, &map, GST_MAP_READ);
-
-  // Append the data to the buffer
-  instance->buffer_.append(reinterpret_cast<const char*>(map.data), static_cast<qint64>(map.size));
-  qLog(Debug) << "Received total" << instance->buffer_.size() << "bytes";
-  gst_buffer_unmap(buffer, &map);
+  if (gst_buffer_map(buffer, &map, GST_MAP_READ)) {
+    // Append the data to the buffer
+    instance->buffer_.append(reinterpret_cast<const char*>(map.data), static_cast<qint64>(map.size));
+    qLog(Debug) << "Received total" << instance->buffer_.size() << "bytes";
+    gst_buffer_unmap(buffer, &map);
+  }
 
   if (instance->state_ == State::WaitingForMagic && (instance->buffer_.size() >= PlaylistParser::kMagicSize || !instance->IsPipelinePlaying())) {
     // Got enough that we can test the magic
@@ -590,25 +631,6 @@ GstPadProbeReturn SongLoader::DataReady(GstPad *pad, GstPadProbeInfo *info, gpoi
   }
 
   return GST_PAD_PROBE_OK;
-
-}
-
-gboolean SongLoader::BusWatchCallback(GstBus *bus, GstMessage *msg, gpointer self) {
-
-  Q_UNUSED(bus)
-
-  SongLoader *instance = reinterpret_cast<SongLoader*>(self);
-
-  switch (GST_MESSAGE_TYPE(msg)) {
-    case GST_MESSAGE_ERROR:
-      instance->ErrorMessageReceived(msg);
-      break;
-
-    default:
-      break;
-  }
-
-  return TRUE;
 
 }
 
@@ -631,7 +653,10 @@ GstBusSyncReply SongLoader::BusCallbackSync(GstBus *bus, GstMessage *msg, gpoint
       break;
   }
 
-  return GST_BUS_PASS;
+  // The messages are handled here only, so they don't need to be queued on the bus.
+  // When dropping the message, the sync handler owns it, so it must be unreffed.
+  gst_message_unref(msg);
+  return GST_BUS_DROP;
 
 }
 
@@ -643,29 +668,38 @@ void SongLoader::ErrorMessageReceived(GstMessage *msg) {
   gchar *debugs = nullptr;
 
   gst_message_parse_error(msg, &error, &debugs);
-  qLog(Error) << error->message;
-  qLog(Error) << debugs;
 
-  QString message_str = QString::fromUtf8(error->message);
+  // The messages can contain the URL, which can have credentials in the query.
+  const QString message_str = QString::fromUtf8(error->message);
+  qLog(Error) << Utilities::RedactUrls(message_str, url_);
+  qLog(Error) << Utilities::RedactUrls(QString::fromUtf8(debugs), url_);
 
   g_error_free(error);
   g_free(debugs);
 
-  if (state_ == State::WaitingForType && message_str == QString::fromUtf8(gst_error_get_message(GST_STREAM_ERROR, GST_STREAM_ERROR_TYPE_NOT_FOUND))) {
+  if (message_str == QString::fromUtf8(gst_error_get_message(GST_STREAM_ERROR, GST_STREAM_ERROR_TYPE_NOT_FOUND))) {
+    // The typefind gives up before the end of the stream when it can't find the type in the first part of a large stream, and then stops the stream, so the rest of the data can't be received.
+    if (!end_of_stream_) {
+      StopTypefindAsync(false, tr("Could not load %1, the type is unknown.").arg(Utilities::UrlForLog(url_)));
+      return;
+    }
     // Don't give up - assume it's a playlist and see if one of our parsers can read it.
-    state_ = State::WaitingForMagic;
-    return;
+    // The whole stream was received before the error, so the data received is all the data.
+    if (ChangeState(State::WaitingForType, State::WaitingForMagic)) {
+      EndOfStreamReached();
+      return;
+    }
   }
 
-  StopTypefindAsync(false);
+  StopTypefindAsync(false, tr("Could not load %1: %2").arg(Utilities::UrlForLog(url_), Utilities::RedactUrls(message_str, url_)));
 
 }
 
 void SongLoader::EndOfStreamReached() {
 
-  qLog(Debug) << Q_FUNC_INFO << static_cast<int>(state_);
+  qLog(Debug) << Q_FUNC_INFO << static_cast<int>(state_.load());
 
-  switch (state_) {
+  switch (state_.load()) {
     case State::Finished:
       break;
 
@@ -682,7 +716,7 @@ void SongLoader::EndOfStreamReached() {
       break;
 
     case State::WaitingForType:
-      StopTypefindAsync(false);
+      StopTypefindAsync(false, tr("Could not load %1, it is empty.").arg(Utilities::UrlForLog(url_)));
       break;
   }
 
@@ -695,9 +729,9 @@ void SongLoader::MagicReady() {
   parser_ = playlist_parser_->ParserForMagic(buffer_, mime_type_);
 
   if (!parser_) {
-    qLog(Warning) << url_.toString() << "is text, but not a recognised playlist";
+    qLog(Warning) << Utilities::UrlForLog(url_) << "is text, but not a recognised playlist";
     // It doesn't look like a playlist, so just finish
-    StopTypefindAsync(false);
+    StopTypefindAsync(false, tr("Could not load %1, it is text, but not a recognised playlist.").arg(Utilities::UrlForLog(url_)));
     return;
   }
 
@@ -705,18 +739,11 @@ void SongLoader::MagicReady() {
 
   qLog(Debug) << "Magic says" << parser_->name();
 
-  if (parser_->name() == u"ASX/INI"_s && url_.scheme() == u"http"_s) {
-    // This is actually a weird MS-WMSP stream. Changing the protocol to MMS from HTTP makes it playable.
-    parser_ = nullptr;
-    url_.setScheme(u"mms"_s);
-    StopTypefindAsync(true);
-  }
-
   if (parser_) {
-    QObject::connect(parser_, &ParserBase::Error, this, &SongLoader::ParserError, static_cast<Qt::ConnectionType>(Qt::QueuedConnection | Qt::UniqueConnection));
+    QObject::connect(parser_, &ParserBase::Error, this, &SongLoader::ParserError, static_cast<Qt::ConnectionType>(Qt::DirectConnection | Qt::UniqueConnection));
   }
 
-  state_ = State::WaitingForData;
+  if (!ChangeState(State::WaitingForMagic, State::WaitingForData)) return;
 
   if (!IsPipelinePlaying()) {
     EndOfStreamReached();
@@ -728,7 +755,8 @@ bool SongLoader::IsPipelinePlaying() {
 
   GstState state = GST_STATE_NULL;
   GstState pending_state = GST_STATE_NULL;
-  GstStateChangeReturn ret = gst_element_get_state(&*pipeline_, &state, &pending_state, GST_SECOND);
+  // Don't wait for the state change, this is called from the pad probe, while the state change can be waiting for the buffer in the probe.
+  GstStateChangeReturn ret = gst_element_get_state(&*pipeline_, &state, &pending_state, 0);
 
   if (ret == GST_STATE_CHANGE_ASYNC && pending_state == GST_STATE_PLAYING) {
     // We're still on the way to playing
@@ -738,10 +766,33 @@ bool SongLoader::IsPipelinePlaying() {
 
 }
 
-void SongLoader::StopTypefindAsync(const bool success) {
+bool SongLoader::ChangeState(const State from, const State to) {
 
-  state_ = State::Finished;
+  State expected = from;
+  return state_.compare_exchange_strong(expected, to);
+
+}
+
+bool SongLoader::SetStateFinished() {
+
+  // Only one of the timeout, errors, end of stream and the typefind itself can finish the typefind.
+  State expected = state_.load();
+  while (expected != State::Finished) {
+    if (state_.compare_exchange_weak(expected, State::Finished)) return true;
+  }
+  return false;
+
+}
+
+void SongLoader::StopTypefindAsync(const bool success, const QString &error) {
+
+  if (!SetStateFinished()) return;
+
   success_ = success;
+  // Only added when this finished the typefind, so an error which lost the race to finish it isn't added.
+  if (!error.isEmpty()) {
+    AddError(error);
+  }
 
   QMetaObject::invokeMethod(this, &SongLoader::StopTypefind, Qt::QueuedConnection);
 
@@ -770,8 +821,8 @@ void SongLoader::CleanupPipeline() {
 
     gst_element_set_state(&*pipeline_, GST_STATE_NULL);
 
-    if (fakesink_ && buffer_probe_cb_id_ != 0) {
-      GstPad *pad = gst_element_get_static_pad(fakesink_, "src");
+    if (typefind_ && buffer_probe_cb_id_ != 0) {
+      GstPad *pad = gst_element_get_static_pad(typefind_, "sink");
       if (pad) {
         gst_pad_remove_probe(pad, buffer_probe_cb_id_);
         gst_object_unref(pad);
@@ -781,13 +832,14 @@ void SongLoader::CleanupPipeline() {
     {
       GstBus *bus = gst_pipeline_get_bus(GST_PIPELINE(&*pipeline_));
       if (bus) {
-        gst_bus_remove_watch(bus);
         gst_bus_set_sync_handler(bus, nullptr, nullptr, nullptr);
         gst_object_unref(bus);
       }
     }
 
     pipeline_.reset();
+    typefind_ = nullptr;
+    buffer_probe_cb_id_ = 0;
 
   }
 

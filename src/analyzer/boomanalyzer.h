@@ -48,11 +48,15 @@ class BoomAnalyzer : public AnalyzerBase {
   void analyze(QPainter &p, const Scope &scope, const bool new_frame) override;
 
  public Q_SLOTS:
-  void changeK_barHeight(int);
-  void changeF_peakSpeed(int);
+  void changeK_barHeight(const int new_value);
+  void changeF_peakSpeed(const int new_value);
 
  protected:
   void resizeEvent(QResizeEvent *e) override;
+  void paletteChange() override;
+
+  // Draws the bars and peaks with their current heights on the canvas.
+  virtual void DrawCanvas();
 
   static const int kColumnWidth;
   static const int kMaxBandCount;
@@ -60,7 +64,6 @@ class BoomAnalyzer : public AnalyzerBase {
 
   int bands_;
   Scope scope_;
-  QColor fg_;
 
   double K_barHeight_, F_peakSpeed_, F_;
 

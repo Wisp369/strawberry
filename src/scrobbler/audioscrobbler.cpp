@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -103,7 +103,12 @@ void AudioScrobbler::ToggleScrobbling() {
 
   settings_->ToggleScrobbling();
 
-  if (settings_->enabled() && !settings_->offline()) { Submit(); }
+  if (settings_->enabled() && !settings_->offline()) {
+    Start();
+  }
+  else {
+    Stop();
+  }
 
 }
 
@@ -111,13 +116,22 @@ void AudioScrobbler::ToggleOffline() {
 
   settings_->ToggleOffline();
 
-  if (settings_->enabled() && !settings_->offline()) { Submit(); }
+  if (settings_->enabled() && !settings_->offline()) {
+    Start();
+  }
+  else {
+    Stop();
+  }
 
 }
 
 void AudioScrobbler::UpdateNowPlaying(const Song &song) {
 
-  if (!settings_->sources().contains(song.source())) return;
+  // The services still need to know that the previous song is no longer playing, otherwise love is sent for that song.
+  if (!settings_->sources().contains(song.source()) || !song.is_metadata_good()) {
+    ClearPlaying();
+    return;
+  }
 
   qLog(Debug) << "Sending now playing for song" << song.artist() << song.album() << song.title();
 
@@ -163,12 +177,22 @@ void AudioScrobbler::Love() {
 
 }
 
-void AudioScrobbler::Submit() {
+void AudioScrobbler::Start() {
 
   const QList<ScrobblerServicePtr> services = GetAll();
   for (ScrobblerServicePtr service : services) {
     if (!service->enabled() || !service->authenticated() || service->submitted()) continue;
-    service->StartSubmit();
+    service->Start();
+  }
+
+}
+
+void AudioScrobbler::Stop() {
+
+  // Stop every service, not only the enabled ones, since this is called after scrobbling has been switched off or offline mode has been switched on.
+  const QList<ScrobblerServicePtr> services = GetAll();
+  for (ScrobblerServicePtr service : services) {
+    service->Stop();
   }
 
 }

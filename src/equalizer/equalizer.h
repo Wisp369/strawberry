@@ -2,6 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -32,7 +33,7 @@
 #include <QString>
 
 class QWidget;
-class QCloseEvent;
+class QTimer;
 
 class EqualizerSlider;
 class Ui_Equalizer;
@@ -70,8 +71,10 @@ class Equalizer : public QDialog {
   void EqualizerEnabledChanged(const bool enabled);
   void EqualizerParametersChanged(const int preamp, const QList<int> &band_gains);
 
- protected:
-  void closeEvent(QCloseEvent *e) override;
+ public Q_SLOTS:
+  void reject() override;
+  // Saves the changes which are saved after a delay now.
+  void SavePending();
 
  private Q_SLOTS:
   void StereoBalancerEnabledChangedSlot(const bool enabled);
@@ -88,12 +91,20 @@ class Equalizer : public QDialog {
   EqualizerSlider *AddSlider(const QString &label);
   void LoadDefaultPresets();
   void AddPreset(const QString &name, const Params &params);
+  void LoadPreset(const QString &name);
   void ReloadSettings();
+  void SetParams(const Params &params);
+  void SaveCurrentParams();
+  void SaveLater();
   QString SaveCurrentPreset();
 
  private:
   Ui_Equalizer *ui_;
   bool loading_;
+
+  QTimer *save_timer_;
+  bool save_pending_;
+  bool save_current_params_pending_;
 
   QString last_preset_;
 
@@ -101,6 +112,8 @@ class Equalizer : public QDialog {
   EqualizerSlider *gain_[kBands]{};
 
   QMap<QString, Params> presets_;
+
+  friend class EqualizerTest;
 };
 Q_DECLARE_METATYPE(Equalizer::Params)
 

@@ -2,6 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
+ * Copyright 2022-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -20,58 +21,192 @@
 
 #include "config.h"
 
+#include <algorithm>
+
 #include <QObject>
 #include <QDataStream>
 #include <QVariant>
 #include <QString>
 #include <QUrl>
+#include <QStringList>
 
+#include "core/song.h"
 #include "smartplaylistsearchterm.h"
 #include "playlist/playlist.h"
 
 using namespace Qt::Literals::StringLiterals;
+
+namespace {
+
+const QList<Song::FileType> kFileTypes = QList<Song::FileType>() << Song::FileType::Unknown
+                                                                 << Song::FileType::WAV
+                                                                 << Song::FileType::FLAC
+                                                                 << Song::FileType::WavPack
+                                                                 << Song::FileType::OggFlac
+                                                                 << Song::FileType::OggVorbis
+                                                                 << Song::FileType::OggOpus
+                                                                 << Song::FileType::OggSpeex
+                                                                 << Song::FileType::MPEG
+                                                                 << Song::FileType::MP4
+                                                                 << Song::FileType::ASF
+                                                                 << Song::FileType::AIFF
+                                                                 << Song::FileType::MPC
+                                                                 << Song::FileType::TrueAudio
+                                                                 << Song::FileType::DSF
+                                                                 << Song::FileType::DSDIFF
+                                                                 << Song::FileType::PCM
+                                                                 << Song::FileType::APE
+                                                                 << Song::FileType::MOD
+                                                                 << Song::FileType::S3M
+                                                                 << Song::FileType::XM
+                                                                 << Song::FileType::IT
+                                                                 << Song::FileType::SPC
+                                                                 << Song::FileType::VGM
+                                                                 << Song::FileType::ALAC
+                                                                 << Song::FileType::CDDA
+                                                                 << Song::FileType::Stream;
+
+bool FiletypeTextMatches(const QString &text, const SmartPlaylistSearchTerm::Operator op, const QString &value) {
+
+  switch (op) {
+    case SmartPlaylistSearchTerm::Operator::Contains:
+    case SmartPlaylistSearchTerm::Operator::NotContains:
+      return text.contains(value, Qt::CaseInsensitive);
+    case SmartPlaylistSearchTerm::Operator::StartsWith:
+      return text.startsWith(value, Qt::CaseInsensitive);
+    case SmartPlaylistSearchTerm::Operator::EndsWith:
+      return text.endsWith(value, Qt::CaseInsensitive);
+    default:
+      return false;
+  }
+
+}
+
+// The file types are stored as numbers, so the text operators are applied to the name of the file type, as shown in the playlist, and to its file extensions, instead of to the number.
+QList<int> FiletypesMatching(const SmartPlaylistSearchTerm::Operator op, const QString &value) {
+
+  QList<int> filetypes;
+  for (const Song::FileType filetype : kFileTypes) {
+    // The extensions recognised as the file type, and the extension used when writing the file type.
+    // The file types without a file extension of their own, like PCM, CD audio and streams, get the extension of the unknown file type, which is not matched.
+    QStringList extensions = Song::ExtensionsForFiletype(filetype);
+    const QString write_extension = Song::ExtensionForFiletype(filetype);
+    if (write_extension != Song::ExtensionForFiletype(Song::FileType::Unknown)) {
+      extensions << write_extension;
+    }
+    const bool extension_matches = std::any_of(extensions.cbegin(), extensions.cend(), [op, &value](const QString &extension) { return FiletypeTextMatches(extension, op, value); });
+    if (extension_matches || FiletypeTextMatches(Song::TextForFiletype(filetype), op, value)) {
+      filetypes << static_cast<int>(filetype);
+    }
+  }
+
+  return filetypes;
+
+}
+
+}  // namespace
 
 SmartPlaylistSearchTerm::SmartPlaylistSearchTerm() : field_(Field::Title), operator_(Operator::Equals), datetype_(DateType::Hour) {}
 
 SmartPlaylistSearchTerm::SmartPlaylistSearchTerm(Field field, Operator op, const QVariant &value)
     : field_(field), operator_(op), value_(value), datetype_(DateType::Hour) {}
 
-QString SmartPlaylistSearchTerm::ToSql() const {
+QString SmartPlaylistSearchTerm::ToSql(QVariantList &bound_values) const {
+
+  // SQL fragments returned from this function use `?` placeholders.
+  // Concrete values are appended to bound_values in the same order they appear in the fragment;
+  // SmartPlaylistSearch::ToSql() collects the bindings across terms and the backend binds them positionally with addBindValue().
 
   QString col = FieldColumnName(field_);
   QString date = DateName(datetype_, true);
-  QString value = value_.toString();
-  value.replace(u'\'', "''"_L1);
+  const Type type = TypeOf(field_);
 
   if (field_ == Field::Filetype) {
-    Song::FileType filetype = Song::FiletypeByExtension(value);
-    if (filetype == Song::FileType::Unknown) {
-      filetype = Song::FiletypeByDescription(value);
+    switch (operator_) {
+      case Operator::Contains:
+      case Operator::NotContains:
+      case Operator::StartsWith:
+      case Operator::EndsWith: {
+        const bool negate = operator_ == Operator::NotContains;
+        const QList<int> filetypes = FiletypesMatching(operator_, value_.toString());
+        if (filetypes.isEmpty()) {
+          return negate ? u"1 = 1"_s : u"0 = 1"_s;
+        }
+        QStringList placeholders;
+        for (const int filetype : filetypes) {
+          bound_values.append(filetype);
+          placeholders << u"?"_s;
+        }
+        return col + (negate ? " NOT IN ("_L1 : " IN ("_L1) + placeholders.join(", "_L1) + u')';
+      }
+      case Operator::Empty:
+        bound_values.append(static_cast<int>(Song::FileType::Unknown));
+        return col + " = ?"_L1;
+      case Operator::NotEmpty:
+        bound_values.append(static_cast<int>(Song::FileType::Unknown));
+        return col + " <> ?"_L1;
+      default:
+        break;
     }
-    value = QString::number(static_cast<int>(filetype));
   }
 
-  QString second_value;
+  // Compute the concrete value to bind, with field-specific preprocessing.
+  QVariant value;
+  if (field_ == Field::Filetype) {
+    Song::FileType filetype = Song::FiletypeByExtension(value_.toString());
+    if (filetype == Song::FileType::Unknown) {
+      filetype = Song::FiletypeByDescription(value_.toString());
+    }
+    value = static_cast<int>(filetype);
+  }
+  else if (field_ == Field::Filepath) {
+    // File paths are stored as encoded URLs in the database.
+    // A whole path, or the start of one, is turned into a URL like the stored URLs, other parts of a path are only encoded.
+    if (operator_ == Operator::StartsWith || operator_ == Operator::Equals || operator_ == Operator::NotEquals) {
+      value = QString::fromUtf8(QUrl::fromLocalFile(value_.toString()).toEncoded());
+    }
+    else {
+      value = QString::fromUtf8(QUrl(value_.toString()).toEncoded());
+    }
+  }
+  else if (type == Type::Number) {
+    value = value_.toLongLong();
+  }
+  else if (type == Type::Rating) {
+    value = value_.toFloat();
+  }
+  else if (type == Type::Date || type == Type::Time) {
+    value = value_.toLongLong();
+  }
+  else {
+    value = value_.toString();
+  }
 
-  bool special_date_query = (operator_ == Operator::NumericDate ||
-                             operator_ == Operator::NumericDateNot ||
-                             operator_ == Operator::RelativeDate);
+  const bool special_date_query = (operator_ == Operator::NumericDate || operator_ == Operator::NumericDateNot || operator_ == Operator::RelativeDate);
 
+  // Wrap col and value placeholder based on the field type. Placeholders themselves remain plain `?`; only the surrounding SQL functions vary.
   // Floating point problems...
-  // Theoretically 0.0 == 0 stars, 0.1 == 0.5 star, 0.2 == 1 star etc.
-  // but in reality we need to consider anything from [0.05, 0.15) range to be 0.5 star etc.
+  // Theoretically 0.0 == 0 stars, 0.1 == 0.5 star, 0.2 == 1 star etc. But in reality we need to consider anything from [0.05, 0.15) range to be 0.5 star etc.
   // To make this simple, I transform the ranges to integeres and then operate on ints: [0.0, 0.05) -> 0, [0.05, 0.15) -> 1 etc.
-  if (TypeOf(field_) == Type::Date) {
+  QString value_expr = u"?"_s;
+  if (type == Type::Date) {
     if (special_date_query) {
       // We have a numeric date, consider also the time for more precision
       col = "DATETIME("_L1 + col + ", 'unixepoch', 'localtime')"_L1;
-      second_value = second_value_.toString();
-      second_value.replace(u'\'', "''"_L1);
+      qint64 v = value_.toLongLong();
+      qint64 sv = second_value_.toLongLong();
       if (date == "weeks"_L1) {
         // Sqlite doesn't know weeks, transform them to days
         date = "days"_L1;
-        value = QString::number(value_.toInt() * 7);
-        second_value = QString::number(second_value_.toInt() * 7);
+        v *= 7;
+        sv *= 7;
+      }
+      // Bind the whole modifier string ('-N units').
+      // The `date` keyword comes from a fixed enum (DateName), but keeping it inside the bound string is harmless and keeps the SQL template free of any value-derived text.
+      value = QStringLiteral("-%1 %2").arg(v).arg(date);
+      bound_values.append(value);
+      if (operator_ == Operator::RelativeDate) {
+        bound_values.append(QStringLiteral("-%1 %2").arg(sv).arg(date));
       }
     }
     else {
@@ -79,75 +214,68 @@ QString SmartPlaylistSearchTerm::ToSql() const {
       // The calendar widget specifies no time so ditch the possible time part
       // from integers representing the dates.
       col = "DATE("_L1 + col + ", 'unixepoch', 'localtime')"_L1;
-      value = "DATE("_L1 + value + ", 'unixepoch', 'localtime')"_L1;
+      value_expr = u"DATE(?, 'unixepoch', 'localtime')"_s;
     }
   }
-  else if (TypeOf(field_) == Type::Time) {
-    // Convert seconds to nanoseconds
-    value = "CAST ("_L1 + value + " *1000000000 AS INTEGER)"_L1;
+  else if (type == Type::Time) {
+    // The length is stored in nanoseconds, the value is in whole seconds, compare the whole seconds of the length, which are the seconds shown in the playlist.
+    col = "("_L1 + col + " / 1000000000)"_L1;
+  }
+  else if (type == Type::Rating) {
+    col = "CAST ((replace("_L1 + col + ", -1, 0) + 0.05) * 10 AS INTEGER)"_L1;
+    value_expr = u"CAST ((? + 0.05) * 10 AS INTEGER)"_s;
   }
 
-  // File paths need some extra processing since they are stored as encoded urls in the database.
-  if (field_ == Field::Filepath) {
-    if (operator_ == Operator::StartsWith || operator_ == Operator::Equals) {
-      value = QString::fromUtf8(QUrl::fromLocalFile(value).toEncoded());
-    }
-    else {
-      value = QString::fromUtf8(QUrl(value).toEncoded());
-    }
-  }
-  else if (TypeOf(field_) == Type::Rating) {
-    col = "CAST ((replace("_L1 + col + ", -1, 0) + 0.05) * 10 AS INTEGER)"_L1;
-    value = "CAST (("_L1 + value + " + 0.05) * 10 AS INTEGER)"_L1;
-  }
+  // "%" and "_" in the value are wildcards for LIKE, escape them so they only match themselves.
+  const auto like_value = [&value]() {
+    QString like = value.toString();
+    like.replace(u'\\', u"\\\\"_s).replace(u'%', u"\\%"_s).replace(u'_', u"\\_"_s);
+    return like;
+  };
+  const QString like_escape = u" ESCAPE '\\'"_s;
 
   switch (operator_) {
     case Operator::Contains:
-      return col + " LIKE '%"_L1 + value + "%'"_L1;
+      bound_values.append(QString(u"%"_s + like_value() + u"%"_s));
+      return col + " LIKE "_L1 + value_expr + like_escape;
     case Operator::NotContains:
-      return col + " NOT LIKE '%"_L1 + value + "%'"_L1;
+      bound_values.append(QString(u"%"_s + like_value() + u"%"_s));
+      return col + " NOT LIKE "_L1 + value_expr + like_escape;
     case Operator::StartsWith:
-      return col + " LIKE '"_L1 + value + "%'"_L1;
+      bound_values.append(QString(like_value() + u"%"_s));
+      return col + " LIKE "_L1 + value_expr + like_escape;
     case Operator::EndsWith:
-      return col + " LIKE '%"_L1 + value + u'\'';
+      bound_values.append(QString(u"%"_s + like_value()));
+      return col + " LIKE "_L1 + value_expr + like_escape;
     case Operator::Equals:
-      if (TypeOf(field_) == Type::Text) {
-        return col + " LIKE '"_L1 + value + u'\'';
+      bound_values.append(value);
+      // Text is compared case insensitive, like the other text operators.
+      if (type == Type::Text) {
+        return col + " = "_L1 + value_expr + " COLLATE NOCASE"_L1;
       }
-      else if (TypeOf(field_) == Type::Date || TypeOf(field_) == Type::Time || TypeOf(field_) == Type::Rating) {
-        return col + " = "_L1 + value;
-      }
-      else {
-        return col + " = '"_L1 + value + u'\'';
-      }
+      return col + " = "_L1 + value_expr;
     case Operator::GreaterThan:
-      if (TypeOf(field_) == Type::Date || TypeOf(field_) == Type::Time || TypeOf(field_) == Type::Rating) {
-        return col + " > "_L1 + value;
-      }
-      else {
-        return col + " > '"_L1 + value + u'\'';
-      }
+      bound_values.append(value);
+      return col + " > "_L1 + value_expr;
     case Operator::LessThan:
-      if (TypeOf(field_) == Type::Date || TypeOf(field_) == Type::Time || TypeOf(field_) == Type::Rating) {
-        return col + " < "_L1 + value;
-      }
-      else {
-        return col + " < '"_L1 + value + u'\'';
-      }
+      bound_values.append(value);
+      return col + " < "_L1 + value_expr;
     case Operator::NumericDate:
-      return col + " > "_L1 + "DATETIME('now', '-"_L1 + value + u' ' + date + "', 'localtime')"_L1;
+      // value already appended above in the special_date_query branch.
+      return col + " > DATETIME('now', ?, 'localtime')"_L1;
     case Operator::NumericDateNot:
-      return col + " < "_L1 + "DATETIME('now', '-"_L1 + value + u' ' + date + "', 'localtime')"_L1;
+      // value already appended above in the special_date_query branch.
+      return col + " < DATETIME('now', ?, 'localtime')"_L1;
     case Operator::RelativeDate:
+      // value/second_value already appended above in the special_date_query branch.
       // Consider the time range before the first date but after the second one
-      return "("_L1 + col + " < "_L1 + "DATETIME('now', '-"_L1 + value + u' ' + date + "', 'localtime') AND "_L1 + col + " > "_L1 + "DATETIME('now', '-"_L1 + second_value + u' ' + date + "', 'localtime'))"_L1;
+      return "("_L1 + col + " < DATETIME('now', ?, 'localtime') AND "_L1 + col + " > DATETIME('now', ?, 'localtime'))"_L1;
     case Operator::NotEquals:
-      if (TypeOf(field_) == Type::Text) {
-        return col + " <> '"_L1 + value + u'\'';
+      bound_values.append(value);
+      if (type == Type::Text) {
+        return col + " <> "_L1 + value_expr + " COLLATE NOCASE"_L1;
       }
-      else {
-        return col + " <> "_L1 + value;
-      }
+      return col + " <> "_L1 + value_expr;
     case Operator::Empty:
       return col + " = ''"_L1;
     case Operator::NotEmpty:

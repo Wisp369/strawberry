@@ -35,6 +35,7 @@
 #include "core/song.h"
 #include "core/sqlrow.h"
 #include "playlistitem.h"
+#include "playlistitemsavedata.h"
 #include "smartplaylists/playlistgenerator.h"
 
 class QThread;
@@ -51,7 +52,7 @@ class PlaylistBackend : public QObject {
                                        QObject *parent = nullptr);
 
   struct Playlist {
-    Playlist() : id(-1), favorite(false), last_played(0) {}
+    Playlist() : id(-1), favorite(false), last_played(0), dynamic_type(PlaylistGenerator::Type::None) {}
 
     int id;
     QString name;
@@ -73,24 +74,33 @@ class PlaylistBackend : public QObject {
   PlaylistList GetAllFavoritePlaylists();
   PlaylistBackend::Playlist GetPlaylist(const int id);
 
-  PlaylistItemPtrList GetPlaylistItems(const int playlist);
-  SongList GetPlaylistSongs(const int playlist);
+  PlaylistItemPtrList GetPlaylistItems(const int playlist_id);
+  SongList GetPlaylistSongs(const int playlist_id);
 
   void SetPlaylistOrder(const QList<int> &ids);
   void SetPlaylistUiPath(const int id, const QString &path);
 
   int CreatePlaylist(const QString &name, const QString &special_type);
-  void SavePlaylistAsync(const int playlist, const PlaylistItemPtrList &items, const int last_played, PlaylistGeneratorPtr dynamic);
+  void SavePlaylistAsync(const int playlist_id, const PlaylistItemSaveDataList &items, const int last_played, PlaylistGeneratorPtr dynamic);
+  void SavePlaylistItemsAsync(const int playlist_id, const PlaylistItemSaveDataList &items);
+  void SavePlaylistLastPlayedAsync(const int playlist_id, const int last_played);
   void RenamePlaylist(const int id, const QString &new_name);
   void FavoritePlaylist(const int id, bool is_favorite);
   void RemovePlaylist(const int id);
+  // Removes the playlist after the saves which are queued before it, so a queued save of the playlist doesn't run after it's removed.
+  void RemovePlaylistAsync(const int id);
+  // Emits PlaylistSaved() after the saves which are queued before it are done.
+  void NotifyPlaylistSavedAsync(const int id, const quint64 sequence);
 
  public Q_SLOTS:
   void Exit();
-  void SavePlaylist(const int playlist, const PlaylistItemPtrList &items, const int last_played, PlaylistGeneratorPtr dynamic);
+  void SavePlaylist(const int playlist_id, const PlaylistItemSaveDataList &items, const int last_played, PlaylistGeneratorPtr dynamic);
+  void SavePlaylistItems(const int playlist_id, const PlaylistItemSaveDataList &items);
+  void SavePlaylistLastPlayed(const int playlist_id, const int last_played);
 
  Q_SIGNALS:
   void ExitFinished();
+  void PlaylistSaved(const int id, const quint64 sequence);
 
  private:
   struct NewSongFromQueryState {
@@ -99,8 +109,9 @@ class PlaylistBackend : public QObject {
   };
 
   static QString PlaylistItemsQuery();
-  Song NewSongFromQuery(const SqlRow &row, SharedPtr<NewSongFromQueryState> state);
-  PlaylistItemPtr NewPlaylistItemFromQuery(const SqlRow &row, SharedPtr<NewSongFromQueryState> state);
+  static PlaylistItemPtr NewPlaylistItemFromQuery(const SqlRow &row);
+  void RestoreCueData(PlaylistItemPtrList &playlist_items);
+  Song ReloadPlaylistItem(PlaylistItemPtr item) const;
   PlaylistItemPtr RestoreCueData(PlaylistItemPtr item, SharedPtr<NewSongFromQueryState> state);
 
   enum GetPlaylistsFlags {

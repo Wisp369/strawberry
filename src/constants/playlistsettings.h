@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2024, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2024-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -47,7 +47,7 @@ constexpr char kAutoSort[] = "auto_sort";
 
 constexpr char kPathType[] = "path_type";
 
-constexpr char kEditMetadataInline[] = "editmetadatainline";
+constexpr char kEditMetadataInline[] = "edit_metadata_inline";
 constexpr char kWriteMetadata[] = "write_metadata";
 constexpr char kDeleteFiles[] = "delete_files";
 
@@ -62,6 +62,33 @@ constexpr char kLastSaveExtension[] = "last_save_extension";
 
 constexpr char kLastSaveAllPath[] = "last_save_all_path";
 constexpr char kLastSaveAllExtension[] = "last_save_all_extension";
+
+constexpr char kScanHalfPlayingTimeS[] = "scan_half_playing_time_s";
+constexpr char kScanPercentInterestSong[] = "scan_percent_interest_song";
+
+constexpr bool kDefaultAlternatingRowColors = true;
+constexpr bool kDefaultShowBars = true;
+#ifdef Q_OS_MACOS
+constexpr bool kDefaultGlowEffect = false;
+#else
+constexpr bool kDefaultGlowEffect = true;
+#endif
+constexpr bool kDefaultWarnClosePlaylist = true;
+constexpr bool kDefaultContinueOnError = false;
+constexpr bool kDefaultGreyoutSongsStartup = false;
+constexpr bool kDefaultGreyoutSongsPlay = true;
+constexpr bool kDefaultSelectTrack = false;
+constexpr bool kDefaultShowToolbar = true;
+constexpr bool kDefaultPlaylistClear = true;
+constexpr bool kDefaultAutoSort = false;
+constexpr PathType kDefaultPathType = PathType::Automatic;
+constexpr bool kDefaultEditMetadataInline = false;
+constexpr bool kDefaultWriteMetadata = true;
+constexpr bool kDefaultDeleteFiles = false;
+constexpr int kDefaultStateVersion = 0;
+constexpr bool kDefaultRatingLocked = false;
+constexpr int kDefaultScanHalfPlayingTimeS = 20;
+constexpr int kDefaultScanPercentInterestSong = 0;
 
 }  // namespace PlaylistSettings
 

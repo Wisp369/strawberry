@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2020-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2020-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -44,6 +44,7 @@
 #include <QSettings>
 
 #include "includes/shared_ptr.h"
+#include "constants/playlistsettings.h"
 #include "core/logging.h"
 #include "core/iconloader.h"
 #include "core/mimedata.h"
@@ -57,7 +58,6 @@
 using namespace Qt::Literals::StringLiterals;
 
 namespace {
-constexpr char kSettingsGroup[] = "PlaylistTabBar";
 constexpr int kDragHoverTimeout = 500;
 }  // namespace
 
@@ -74,7 +74,8 @@ PlaylistTabBar::PlaylistTabBar(QWidget *parent)
       drag_hover_tab_(0),
       suppress_current_changed_(false),
       initialized_(false),
-      rename_editor_(new RenameTabLineEdit(this)) {
+      rename_editor_(new RenameTabLineEdit(this)),
+      rename_playlist_id_(-1) {
 
   setAcceptDrops(true);
   setElideMode(Qt::ElideRight);
@@ -143,12 +144,18 @@ void PlaylistTabBar::contextMenuEvent(QContextMenuEvent *e) {
 
 void PlaylistTabBar::mouseReleaseEvent(QMouseEvent *e) {
 
-#if QT_VERSION < QT_VERSION_CHECK(6, 11, 0)
+  // Handle middle click ourselves and don't pass it on to QTabBar.
+  // Since Qt 6.11, QTabBar also emits tabCloseRequested on middle click, and if both handle it, the tab that moved under the cursor is closed as well.
+  // This can't be a compile-time check because Strawberry might be built against an older Qt than the one used at runtime.
   if (e->button() == Qt::MiddleButton) {
-    menu_index_ = tabAt(e->pos());
-    CloseSlot();
+    const int index = tabAt(e->pos());
+    if (index != -1) {
+      menu_index_ = index;
+      CloseSlot();
+      e->accept();
+      return;
+    }
   }
-#endif
 
   QTabBar::mouseReleaseEvent(e);
 
@@ -165,8 +172,9 @@ void PlaylistTabBar::mouseDoubleClickEvent(QMouseEvent *e) {
     }
     else {
       menu_index_ = index;
+      rename_playlist_id_ = tabData(index).toInt();
       rename_editor_->setGeometry(tabRect(index));
-      rename_editor_->setText(manager_->GetPlaylistName(tabData(index).toInt()));
+      rename_editor_->setText(manager_->GetPlaylistName(rename_playlist_id_));
       rename_editor_->setVisible(true);
       rename_editor_->setFocus();
     }
@@ -191,11 +199,19 @@ void PlaylistTabBar::RenameSlot() {
 }
 
 void PlaylistTabBar::RenameInline() {
-  Q_EMIT Rename(tabData(menu_index_).toInt(), rename_editor_->text());
+
+  // The editor was already hidden, or the change was discarded.
+  if (rename_playlist_id_ == -1) return;
+
+  Q_EMIT Rename(rename_playlist_id_, rename_editor_->text());
   HideEditor();
+
 }
 
 void PlaylistTabBar::HideEditor() {
+
+  // Hiding the editor can emit editingFinished(), so clear the playlist first, so that does not rename it.
+  rename_playlist_id_ = -1;
 
   // editingFinished() will be called twice due to Qt bug #40, so we reuse the same instance, don't delete it
   rename_editor_->setVisible(false);
@@ -223,9 +239,9 @@ void PlaylistTabBar::CloseSlot() {
   const int playlist_id = tabData(menu_index_).toInt();
 
   Settings s;
-  s.beginGroup(kSettingsGroup);
+  s.beginGroup(PlaylistSettings::kSettingsGroup);
 
-  const bool ask_for_delete = s.value("warn_close_playlist", true).toBool();
+  const bool ask_for_delete = s.value(PlaylistSettings::kWarnClosePlaylist, PlaylistSettings::kDefaultWarnClosePlaylist).toBool();
 
   if (ask_for_delete && !manager_->IsPlaylistFavorite(playlist_id) && !manager_->playlist(playlist_id)->GetAllSongs().empty()) {
     QMessageBox confirmation_box;
@@ -263,16 +279,25 @@ void PlaylistTabBar::CloseSlot() {
 
     // If user changed the pref, save the new one
     if (dont_prompt_again.isChecked() != ask_for_delete) {
-      s.setValue("warn_close_playlist", dont_prompt_again.isChecked());
+      s.setValue(PlaylistSettings::kWarnClosePlaylist, dont_prompt_again.isChecked());
     }
   }
+
+  // Closing a tab from its close button or with a middle click doesn't take the focus from the editor, so discard the rename before the tabs shift.
+  // This is done after the close is confirmed, so the rename is kept if closing is canceled.
+  if (rename_editor_->isVisible()) {
+    HideEditor();
+  }
+
+  const bool closing_current_tab = menu_index_ == currentIndex();
+  const int tab_count = count();
 
   // Close the playlist. If the playlist is not a favorite playlist, it will be deleted, as it will not be visible after being closed.
   // Otherwise, the tab is closed but the playlist still exists and can be resurrected from the "Playlists" tab.
   Q_EMIT Close(playlist_id);
 
-  // Select the nearest tab.
-  if (menu_index_ > 1) {
+  // Select the nearest tab when the current tab was closed, closing another tab keeps the current tab.
+  if (closing_current_tab && count() < tab_count && menu_index_ > 0) {
     setCurrentIndex(menu_index_ - 1);
   }
 
@@ -286,6 +311,23 @@ void PlaylistTabBar::CloseFromTabIndex(int index) {
   // Update the global index
   menu_index_ = index;
   CloseSlot();
+
+}
+
+void PlaylistTabBar::CloseCurrentTab() {
+
+  // We need to finish the renaming action before closing a tab, otherwise RenameInline() would later act on a stale menu_index_ once tab indices have shifted.
+  if (rename_editor_->isVisible()) {
+    // Discard any change
+    HideEditor();
+  }
+
+  if (count() <= 1) {
+    Q_EMIT LastTabCloseRequested();
+    return;
+  }
+
+  CloseFromTabIndex(currentIndex());
 
 }
 
@@ -325,8 +367,20 @@ int PlaylistTabBar::id_of(const int index) const {
 
 }
 
-void PlaylistTabBar::set_icon_by_id(const int id, const QIcon &icon) {
-  setTabIcon(index_of(id), icon);
+void PlaylistTabBar::SetActiveIcon(const int id, const QIcon &icon) {
+
+  // Setting the icon of a tab to or from no icon lays out all the tabs again, so only the tabs with an icon are changed, setting it for every tab made playing and pausing slow with many playlists.
+  const int active_index = icon.isNull() ? -1 : index_of(id);
+  for (int i = 0; i < count(); ++i) {
+    if (i != active_index && !tabIcon(i).isNull()) {
+      setTabIcon(i, QIcon());
+    }
+  }
+
+  if (active_index != -1) {
+    setTabIcon(active_index, icon);
+  }
+
 }
 
 void PlaylistTabBar::RemoveTab(const int id) {

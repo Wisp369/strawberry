@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2019-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -32,21 +32,21 @@
 #include <QString>
 #include <QStringList>
 #include <QUrl>
-#include <QNetworkAccessManager>
 #include <QSslError>
 #include <QDateTime>
 
-#include "includes/scoped_ptr.h"
 #include "includes/shared_ptr.h"
 #include "constants/subsonicsettings.h"
 #include "core/song.h"
 #include "streaming/streamingservice.h"
-#include "collection/collectionmodel.h"
+#include "credentialsmanager/credentialsreply.h"
 
 class QNetworkReply;
 
 class TaskManager;
 class Database;
+class NetworkAccessManager;
+class CredentialsManager;
 class UrlHandlers;
 class AlbumCoverLoader;
 class SubsonicUrlHandler;
@@ -62,6 +62,8 @@ class SubsonicService : public StreamingService {
  public:
   explicit SubsonicService(const SharedPtr<TaskManager> task_manager,
                            const SharedPtr<Database> database,
+                           const SharedPtr<NetworkAccessManager> network,
+                           const SharedPtr<CredentialsManager> credentials_manager,
                            const SharedPtr<UrlHandlers> url_handlers,
                            const SharedPtr<AlbumCoverLoader> albumcover_loader,
                            QObject *parent = nullptr);
@@ -75,6 +77,8 @@ class SubsonicService : public StreamingService {
   void ReloadSettings() override;
   void Exit() override;
 
+  SharedPtr<CredentialsManager> credentials_manager() const { return credentials_manager_; }
+
   QUrl server_url() const { return server_url_; }
   QString username() const { return username_; }
   QString password() const { return password_; }
@@ -84,16 +88,22 @@ class SubsonicService : public StreamingService {
   bool use_album_id_for_album_covers() const { return use_album_id_for_album_covers_; }
   SubsonicSettings::AuthMethod auth_method() const { return auth_method_; }
 
-  SharedPtr<CollectionBackend> collection_backend() const { return collection_backend_; }
-  CollectionModel *collection_model() const { return collection_model_; }
-  CollectionFilter *collection_filter_model() const { return collection_model_->filter(); }
+  // True while the password is being read from the credentials manager, requests are held until PasswordLoaded is emitted.
+  bool password_loading() const { return static_cast<bool>(read_password_reply_); }
 
-  SharedPtr<CollectionBackend> songs_collection_backend() override { return collection_backend_; }
-  CollectionModel *songs_collection_model() override { return collection_model_; }
-  CollectionFilter *songs_collection_filter_model() override { return collection_model_->filter(); }
+  SharedPtr<CollectionBackend> collection_backend() const;
+  CollectionModel *collection_model() const;
+  CollectionFilter *collection_filter_model() const;
+
+  SharedPtr<CollectionBackend> songs_collection_backend() override;
+  CollectionModel *songs_collection_model() override;
+  CollectionFilter *songs_collection_filter_model() override;
 
   void CheckConfiguration();
   void Scrobble(const QString &song_id, const bool submission, const QDateTime &time);
+
+ Q_SIGNALS:
+  void PasswordLoaded();
 
  public Q_SLOTS:
   void SendPing();
@@ -106,11 +116,16 @@ class SubsonicService : public StreamingService {
   void HandlePingSSLErrors(const QList<QSslError> &ssl_errors);
   void HandlePingReply(QNetworkReply *reply, const QUrl &url, const QString &username, const QString &password, const SubsonicSettings::AuthMethod auth_method);
   void SongsResultsReceived(const SongMap &songs, const QString &error);
+  void MigratePasswordFinished();
+  void ReadPasswordFinished();
 
  private:
   void PingError(const QString &error = QString(), const QVariant &debug = QVariant());
+  void PasswordLoadFinished();
+  void StopSongsRequest(const QString &error);
 
-  ScopedPtr<QNetworkAccessManager> network_;
+  const SharedPtr<NetworkAccessManager> network_;
+  const SharedPtr<CredentialsManager> credentials_manager_;
   SubsonicUrlHandler *url_handler_;
 
   SharedPtr<CollectionBackend> collection_backend_;
@@ -132,6 +147,18 @@ class SubsonicService : public StreamingService {
   int ping_redirects_;
 
   QList<QNetworkReply*> replies_;
+
+  CredentialsReplyPtr migrate_password_reply_;
+  CredentialsReplyPtr read_password_reply_;
+
+  struct PendingScrobble {
+    QString song_id;
+    bool submission;
+    QDateTime time;
+  };
+  bool pending_get_songs_;
+  bool pending_ping_;
+  QList<PendingScrobble> pending_scrobbles_;
 };
 
 using SubsonicServicePtr = SharedPtr<SubsonicService>;

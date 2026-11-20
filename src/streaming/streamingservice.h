@@ -61,6 +61,8 @@ class StreamingService : public QObject {
   virtual void CancelSearch() {}
   virtual bool show_progress() const { return true; }
   virtual bool enable_refresh_button() const { return true; }
+  virtual bool show_search_album_quality() const { return false; }
+  virtual bool show_search_album_edition() const { return false; }
 
   virtual SharedPtr<CollectionBackend> artists_collection_backend() { return nullptr; }
   virtual SharedPtr<CollectionBackend> albums_collection_backend() { return nullptr; }
@@ -118,6 +120,8 @@ class StreamingService : public QObject {
   void SongsUpdateProgress(const int max);
 
   void SearchResults(const int id, const SongMap &songs, const QString &error);
+  // Songs found so far for a search that is still running, SearchResults is emitted with all the songs when it has finished.
+  void SearchSongsAvailable(const int id, const SongMap &songs);
   void SearchUpdateStatus(const int id, const QString &text);
   void SearchProgressSetMaximum(const int id, const int max);
   void SearchUpdateProgress(const int id, const int max);

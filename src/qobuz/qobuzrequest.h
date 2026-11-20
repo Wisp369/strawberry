@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2019-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -60,12 +60,16 @@ class QobuzRequest : public QobuzBaseRequest {
     QString artist;
   };
   struct Album {
-    Album() : album_explicit(false) {}
+    Album() : album_explicit(false), year(0), samplerate(0), bitdepth(0) {}
     QString album_id;
     QString album;
     QUrl cover_url;
     bool album_explicit;
     QString genre;
+    int year;
+    int samplerate;
+    int bitdepth;
+    QString version;
   };
   struct Request {
     Request() : offset(0), limit(0) {}
@@ -94,6 +98,9 @@ class QobuzRequest : public QobuzBaseRequest {
 
  Q_SIGNALS:
   void Results(const int id, const SongMap &songs, const QString &error);
+  // Songs received so far, emitted while the request continues, so they can be shown before it has finished.
+  // The songs emitted with Results can differ, for example by pointing to a downloaded album cover.
+  void SongsAvailable(const int id, const SongMap &songs);
   void UpdateStatus(const int id, const QString &text);
   void UpdateProgress(const int id, const int max);
   void StreamURLFinished(const QUrl &media_url, const QUrl &url, const Song::FileType filetype, const QString &error = QString());
@@ -160,7 +167,7 @@ class QobuzRequest : public QobuzBaseRequest {
 
   void FinishCheck();
   static void Warn(const QString &error_message, const QVariant &debug_output = QVariant());
-  void Error(const QString &error_message, const QVariant &debug_output = QVariant());
+  void Error(const QString &error_message, const QVariant &debug_output = QVariant()) override;
 
   QobuzUrlHandler *url_handler_;
   QTimer *timer_flush_requests_;

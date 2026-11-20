@@ -34,15 +34,15 @@
 class SongPlaylistItem : public PlaylistItem {
  public:
   explicit SongPlaylistItem(const Song::Source source, const QUuid &uuid = QUuid());
-  explicit SongPlaylistItem(const Song &song);
+  explicit SongPlaylistItem(const Song &song, const bool signal = false);
 
   // Restores a stream- or file-related playlist item using query row.
   // If it's a file related playlist item, this will restore its CUE attributes (if any) but won't parse the CUE!
   bool InitFromQuery(const SqlRow &query) override;
-  Song Reload() override;
 
   Song OriginalMetadata() const override { return song_; }
   QUrl OriginalUrl() const override { return song_.url(); }
+  void SetOriginalMetadata(const Song &song) override { song_ = song; }
 
   void SetArtManual(const QUrl &cover_url) override;
 

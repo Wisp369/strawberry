@@ -104,7 +104,7 @@ void BlockAnalyzer::resizeEvent(QResizeEvent *e) {
     yscale_[rows_] = 0;
 
     determineStep();
-    paletteChange(palette());
+    paletteChange();
   }
 
   drawBackground();
@@ -168,7 +168,8 @@ void BlockAnalyzer::analyze(QPainter &p, const Scope &s, const bool new_frame) {
 
   for (qint64 x = 0, y = 0; x < static_cast<qint64>(scope_.size()); ++x) {
     // determine y
-    for (y = 0; scope_[static_cast<quint64>(x)] < yscale_.at(y); ++y);
+    // Cap at rows_: a negative or NaN scope value would otherwise walk past the yscale_ sentinel and read out of bounds.
+    for (y = 0; y < rows_ && scope_[static_cast<quint64>(x)] < yscale_.at(y); ++y);
 
     // This is opposite to what you'd think, higher than y means the bar is lower than y (physically)
     if (static_cast<double>(y) > store_.at(x)) {
@@ -341,12 +342,11 @@ QColor ensureContrast(const QColor &bg, const QColor &fg, int amount) {
 
 }
 
-void BlockAnalyzer::paletteChange(const QPalette &_palette) {
+void BlockAnalyzer::paletteChange() {
 
-  Q_UNUSED(_palette)
-
-  const QColor bg = palette().color(QPalette::Window);
-  const QColor fg = ensureContrast(bg, palette().color(QPalette::Highlight));
+  // The pixmaps are kept when the window is activated or deactivated, so the colors of the active window are used.
+  const QColor bg = palette().color(QPalette::Active, QPalette::Window);
+  const QColor fg = ensureContrast(bg, palette().color(QPalette::Active, QPalette::Highlight));
 
   topbarpixmap_.fill(fg);
 
@@ -364,12 +364,12 @@ void BlockAnalyzer::paletteChange(const QPalette &_palette) {
   }
 
   {
-    const QColor bg2 = palette().color(QPalette::Window).darker(112);
+    const QColor bg2 = palette().color(QPalette::Active, QPalette::Window).darker(112);
 
     // make a complimentary fadebar colour
     // TODO dark is not always correct, dumbo!
     int h = 0, s = 0, v = 0;
-    palette().color(QPalette::Window).darker(150).getHsv(&h, &s, &v);
+    palette().color(QPalette::Active, QPalette::Window).darker(150).getHsv(&h, &s, &v);
     const QColor fg2(QColor::fromHsv(h + 120, s, v));
 
     const double dr2 = fg2.red() - bg2.red();
@@ -379,7 +379,7 @@ void BlockAnalyzer::paletteChange(const QPalette &_palette) {
 
     // Precalculate all fade-bar pixmaps
     for (int y = 0; y < kFadeSize; ++y) {
-      fade_bars_[y].fill(palette().color(QPalette::Window));
+      fade_bars_[y].fill(palette().color(QPalette::Active, QPalette::Window));
       QPainter f(&fade_bars_[y]);
       for (int z = 0; z < rows_; ++z) {
         const double Y = 1.0 - (log10(kFadeSize - y) / log10(kFadeSize));

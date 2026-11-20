@@ -25,17 +25,24 @@
 #include <QDir>
 #include <QByteArray>
 #include <QString>
+#include <QStringView>
 #include <QRegularExpression>
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
 
 #include "includes/shared_ptr.h"
+#include "core/logging.h"
 #include "utilities/xmlutils.h"
 #include "constants/playlistsettings.h"
 #include "xmlparser.h"
 #include "asxparser.h"
 
 using namespace Qt::Literals::StringLiterals;
+
+namespace {
+// A real ASX playlist is tiny; we load the whole file into memory and run regex rewrites over it, so cap the size to avoid a memory-exhaustion DoS from a hostile file.
+constexpr qint64 kMaxFileSize = 50 * 1024 * 1024;
+}  // namespace
 
 class CollectionBackendInterface;
 
@@ -46,22 +53,37 @@ ParserBase::LoadResult ASXParser::Load(QIODevice *device, const QString &playlis
 
   Q_UNUSED(playlist_path);
 
-  // We have to load everything first, so we can munge the "XML".
-  QByteArray data = device->readAll();
+  // QIODevice::size() is unreliable for sequential devices, so bound the actual read instead of trusting it: request one byte past the limit and treat any overflow as too large.
+  // This caps memory use even when size() under-reports, and the failure is reported via Error() so it is not mistaken for a valid empty playlist.
+  // We have to load everything first anyway, so we can munge the "XML".
+  QByteArray data = device->read(kMaxFileSize + 1);
+  if (data.size() > kMaxFileSize) {
+    qLog(Error) << "ASX playlist is too large; refusing to load more than" << kMaxFileSize << "bytes";
+    Q_EMIT Error(tr("ASX playlist is too large"));
+    return SongList();
+  }
 
   // Some playlists have unescaped & characters in URLs :(
-  static const QRegularExpression ex(u"(href\\s*=\\s*\")([^\"]+)\""_s, QRegularExpression::CaseInsensitiveOption);
-  qint64 index = 0;
-  for (QRegularExpressionMatch re_match = ex.match(QString::fromUtf8(data), index); re_match.hasMatch(); re_match = ex.match(QString::fromUtf8(data), index)) {
-    index = re_match.capturedStart();
+  // The data is decoded as Latin-1, which maps every byte to one character, so the bytes are kept as they are, whatever the encoding of the playlist is, which is left to the XML reader.
+  // Only ASCII is matched and inserted, so characters in other encodings are not changed.
+  static const QRegularExpression regex_href(u"(href\\s*=\\s*\")([^\"]+)\""_s, QRegularExpression::CaseInsensitiveOption);
+  // Keep the predefined XML entities and numeric character references, such as "&#38;" and "&#x26;".
+  static const QRegularExpression regex_html_entities(u"&(?!amp;|quot;|apos;|lt;|gt;|#[0-9]+;|#x[0-9a-fA-F]+;)"_s);
+  const QString text = QString::fromLatin1(data);
+  QString escaped_text;
+  escaped_text.reserve(text.size());
+  qsizetype last_end = 0;
+  QRegularExpressionMatchIterator it = regex_href.globalMatch(text);
+  while (it.hasNext()) {
+    const QRegularExpressionMatch re_match = it.next();
     QString url = re_match.captured(2);
-    static const QRegularExpression regex_html_enities(u"&(?!amp;|quot;|apos;|lt;|gt;)"_s);
-    url.replace(regex_html_enities, u"&amp;"_s);
-
-    QByteArray replacement = QStringLiteral("%1%2\"").arg(re_match.captured(1), url).toLocal8Bit();
-    data.replace(re_match.captured(0).toLocal8Bit(), replacement);
-    index += replacement.length();
+    url.replace(regex_html_entities, u"&amp;"_s);
+    escaped_text.append(QStringView(text).mid(last_end, re_match.capturedStart(2) - last_end));
+    escaped_text.append(url);
+    last_end = re_match.capturedEnd(2);
   }
+  escaped_text.append(QStringView(text).mid(last_end));
+  data = escaped_text.toLatin1();
 
   QBuffer buffer(&data);
   if (!buffer.open(QIODevice::ReadOnly)) return SongList();
@@ -88,7 +110,8 @@ ParserBase::LoadResult ASXParser::Load(QIODevice *device, const QString &playlis
 
 Song ASXParser::ParseTrack(QXmlStreamReader *reader, const QDir &dir, const bool collection_lookup) const {
 
-  QString title, artist, album, ref;
+  QString title, artist, ref;
+  int track = 0;
 
   while (!reader->atEnd()) {
     QXmlStreamReader::TokenType type = reader->readNext();
@@ -98,6 +121,9 @@ Song ASXParser::ParseTrack(QXmlStreamReader *reader, const QDir &dir, const bool
         const QString name = reader->name().toString().toLower();
         if (name == "ref"_L1) {
           ref = reader->attributes().value("href"_L1).toString();
+        }
+        else if (name == "param"_L1 && reader->attributes().value("name"_L1) == "trackNum"_L1) {
+          track = reader->attributes().value("value"_L1).toInt();
         }
         else if (name == "title"_L1) {
           title = reader->readElementText();
@@ -120,13 +146,12 @@ Song ASXParser::ParseTrack(QXmlStreamReader *reader, const QDir &dir, const bool
   }
 
 return_song:
-  Song song = LoadSong(ref, 0, 0, dir, collection_lookup);
+  Song song = LoadSong(ref, 0, track, dir, collection_lookup);
 
   // Override metadata with what was in the playlist
   if (song.source() != Song::Source::Collection) {
     if (!title.isEmpty()) song.set_title(title);
     if (!artist.isEmpty()) song.set_artist(artist);
-    if (!album.isEmpty()) song.set_album(album);
   }
 
   return song;
@@ -156,9 +181,19 @@ void ASXParser::Save(const QString &playlist_name, const SongList &songs, QIODev
       if (!song.artist().isEmpty()) {
         writer.writeTextElement("author"_L1, song.artist());
       }
+      if (CueTrack(song) > 0) {
+        StreamElement param(u"param"_s, &writer);
+        writer.writeAttribute("name"_L1, "trackNum"_L1);
+        writer.writeAttribute("value"_L1, QString::number(CueTrack(song)));
+      }
     }
   }
   writer.writeEndDocument();
+
+  if (writer.hasError()) {
+    qLog(Error) << "Error writing ASX playlist to device";
+    Q_EMIT Error(tr("Failed to write ASX playlist"));
+  }
 
 }
 

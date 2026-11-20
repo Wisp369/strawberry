@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -50,7 +50,6 @@
 #include "covermanager/albumcoverloaderoptions.h"
 #include "covermanager/albumcoverloaderresult.h"
 #include "collectionmodelupdate.h"
-#include "collectionfilteroptions.h"
 #include "collectionitem.h"
 
 class QTimer;
@@ -75,7 +74,6 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
     Role_ContainerType,
     Role_SortText,
     Role_ContainerKey,
-    Role_Artist,
     Role_IsDivider,
     Role_Editable,
     LastRole
@@ -142,7 +140,6 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
     bool sort_skip_articles_for_albums;
     bool use_sort_tags;
     bool separate_albums_by_grouping;
-    CollectionFilterOptions filter_options;
   };
 
   SharedPtr<CollectionBackend> backend() const { return backend_; }
@@ -160,6 +157,7 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
   int total_album_count() const { return total_album_count_; }
 
   quint64 icon_disk_cache_size() { return static_cast<quint64>(icon_disk_cache_->cacheSize()); }
+  void SetIconDiskCacheDirectory(const QString &directory) { icon_disk_cache_->setCacheDirectory(directory); }
 
   const CollectionModel::Grouping GetGroupBy() const { return options_current_.group_by; }
   void SetGroupBy(const CollectionModel::Grouping g, const std::optional<bool> separate_albums_by_grouping = std::optional<bool>());
@@ -169,9 +167,11 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
   }
   static bool IsAlbumGroupBy(const GroupBy group_by) { return group_by == GroupBy::Album || group_by == GroupBy::YearAlbum || group_by == GroupBy::AlbumDisc || group_by == GroupBy::YearAlbumDisc || group_by == GroupBy::OriginalYearAlbum || group_by == GroupBy::OriginalYearAlbumDisc; }
 
-  QMap<QString, CollectionItem*> container_nodes(const int i) { return container_nodes_[i]; }
+  const QMap<QString, CollectionItem*> &container_nodes(const int i) const { return container_nodes_[i]; }
   QList<CollectionItem*> song_nodes() const { return song_nodes_.values(); }
-  int divider_nodes_count() const { return divider_nodes_.count(); }
+
+  // Returns the index of the song with the given ID, or an invalid index if it isn't in the model.
+  QModelIndex IndexOfSong(const int song_id) const;
 
   // QAbstractItemModel
   QVariant data(const QModelIndex &idx, const int role = Qt::DisplayRole) const override;
@@ -214,13 +214,8 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
   void TotalArtistCountUpdated(const int count);
   void TotalAlbumCountUpdated(const int count);
   void GroupingChanged(const CollectionModel::Grouping g, const bool separate_albums_by_grouping);
-  void SongsAdded(const SongList &songs);
-  void SongsRemoved(const SongList &songs);
 
  public Q_SLOTS:
-  void SetFilterMode(const CollectionFilterOptions::FilterMode filter_mode);
-  void SetFilterMaxAge(const int filter_max_age);
-  void SetFilterMinRating(const float filter_min_rating);
 
   void AddReAddOrUpdate(const SongList &songs);
   void RemoveSongs(const SongList &songs);
@@ -236,13 +231,29 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
 
   void ScheduleUpdate(const CollectionModelUpdate::Type type, const SongList &songs = SongList());
   void ScheduleAddSongs(const SongList &songs);
-  void ScheduleUpdateSongs(const SongList &songs);
   void ScheduleRemoveSongs(const SongList &songs);
 
   void AddReAddOrUpdateSongsInternal(const SongList &songs);
   void AddSongsInternal(const SongList &songs);
   void UpdateSongsInternal(const SongList &songs);
   void RemoveSongsInternal(const SongList &songs);
+  void RemoveSiblingNodes(CollectionItem *parent, QList<CollectionItem*> nodes);
+  void DispatchUpdate(const CollectionModelUpdate &update);
+
+  // Identity of the item behind a persistent index, captured before a bulk update mutates the tree and resolved against the rebuilt node maps afterwards.
+  // Identity- rather than pointer-based on purpose: a node that is deleted and re-created within the same drain (a re-added song, a rebuilt container) still resolves to its successor,
+  // and a recycled heap address cannot alias an unrelated new item.
+  // For compilation-artist nodes, which live on their parent instead of in container_nodes_, container_level and container_key identify the parent.
+  struct ItemIdentity {
+    CollectionItem::Type type = CollectionItem::Type::Root;
+    int song_id = -1;                 // Type::Song
+    int container_level = -1;         // Type::Container
+    QString container_key;            // Type::Container and Type::Divider
+    bool compilation_artist = false;
+    bool compilation_artist_parent_is_root = false;
+  };
+  ItemIdentity CaptureItemIdentity(const QModelIndex &idx) const;
+  QModelIndex ResolveItemIdentity(const ItemIdentity &identity) const;
 
   void CreateDividerItem(const QString &divider_key, const QString &display_text, CollectionItem *parent);
   CollectionItem *CreateContainerItem(const GroupBy group_by, const int container_level, const QString &container_key, const Song &song, CollectionItem *parent);
@@ -251,7 +262,8 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
   CollectionItem *CreateCompilationArtistNode(CollectionItem *parent);
 
   void LoadSongsFromSqlAsync();
-  SongList LoadSongsFromSql(const CollectionFilterOptions &filter_options = CollectionFilterOptions());
+  // Runs in a thread pool, so it doesn't use the model, which can be deleted while the songs are loaded.
+  static SongList LoadSongsFromSql(const SharedPtr<CollectionBackend> backend);
 
   static QString DividerKey(const GroupBy group_by, const Song &song, const QString &sort_text);
   static QString DividerDisplayText(const GroupBy group_by, const QString &key);
@@ -261,6 +273,7 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
   QString AlbumIconPixmapCacheKey(const CollectionItem *item) const;
   static QUrl AlbumIconPixmapDiskCacheKey(const QString &cache_key);
   QVariant AlbumIcon(CollectionItem *item);
+  const QPixmap &NoCoverPixmap();
   void ClearItemPixmapCache(CollectionItem *item);
   static qint64 MaximumCacheSize(Settings *s, const char *size_id, const char *size_unit_id, const qint64 cache_size_default);
 
@@ -276,9 +289,6 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
   void TotalArtistCountUpdatedSlot(const int count);
   void TotalAlbumCountUpdatedSlot(const int count);
 
-  void RowsInserted(const QModelIndex &parent, const int first, const int last);
-  void RowsRemoved(const QModelIndex &parent, const int first, const int last);
-
  private:
   const SharedPtr<CollectionBackend> backend_;
   const SharedPtr<AlbumCoverLoader> albumcover_loader_;
@@ -287,6 +297,7 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
   QTimer *timer_update_;
 
   QPixmap pixmap_no_cover_;
+  qreal pixmap_no_cover_device_pixel_ratio_;
   QIcon icon_artist_;
 
   Options options_current_;
@@ -300,6 +311,8 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
   int total_album_count_;
 
   bool loading_;
+  bool bulk_mode_;
+  bool filter_update_pending_;
 
   QQueue<CollectionModelUpdate> updates_;
 

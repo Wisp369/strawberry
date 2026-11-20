@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -18,6 +18,7 @@
  */
 
 #include "config.h"
+#include "apicredentials.h"
 
 #include <algorithm>
 #include <utility>
@@ -46,6 +47,7 @@
 #include <QFlags>
 
 #include "includes/shared_ptr.h"
+#include "utilities/cryptutils.h"
 #include "core/networkaccessmanager.h"
 #include "core/song.h"
 #include "core/logging.h"
@@ -53,6 +55,7 @@
 #include "core/localredirectserver.h"
 #include "constants/timeconstants.h"
 #include "constants/scrobblersettings.h"
+#include "constants/lastfmsettings.h"
 
 #include "scrobblersettingsservice.h"
 #include "scrobblerservice.h"
@@ -66,14 +69,40 @@ using namespace Qt::Literals::StringLiterals;
 const char *LastFMScrobbler::kName = "Last.fm";
 const char *LastFMScrobbler::kSettingsGroup = "LastFM";
 const char *LastFMScrobbler::kApiUrl = "https://ws.audioscrobbler.com/2.0/";
-const char *LastFMScrobbler::kApiKey = "211990b4c96782c05d1536e7219eb56e";
 
 namespace {
 constexpr char kAuthUrl[] = "https://www.last.fm/api/auth/";
-constexpr char kSecret[] = "80fd738f49596e9709b1bf9319c444a8";
 constexpr int kScrobblesPerRequest = 50;
 constexpr char kCacheFile[] = "lastfmscrobbler.cache";
+constexpr char kSubscriber[] = "subscriber";
+constexpr char kUsername[] = "username";
+constexpr char kSessionKey[] = "session_key";
+constexpr char kReplySessionKeyProperty[] = "session_key";
+
+QString CompiledApiKey() {
+#ifdef LASTFM_API_KEY
+  return Utilities::MaybeDecryptApiCredential(QStringLiteral(LASTFM_API_KEY));
+#else
+  return QString();
+#endif
+}
+
+QString CompiledApiSecret() {
+#ifdef LASTFM_SHARED_SECRET
+  return Utilities::MaybeDecryptApiCredential(QStringLiteral(LASTFM_SHARED_SECRET));
+#else
+  return QString();
+#endif
+}
 }  // namespace
+
+bool LastFMScrobbler::HasCompiledCredentials() {
+#if defined(LASTFM_API_KEY) && defined(LASTFM_SHARED_SECRET)
+  return true;
+#else
+  return false;
+#endif
+}
 
 LastFMScrobbler::LastFMScrobbler(const SharedPtr<ScrobblerSettingsService> settings, const SharedPtr<NetworkAccessManager> network, QObject *parent)
     : ScrobblerService(QLatin1String(kName), network, settings, parent),
@@ -82,15 +111,16 @@ LastFMScrobbler::LastFMScrobbler(const SharedPtr<ScrobblerSettingsService> setti
       local_redirect_server_(nullptr),
       enabled_(false),
       prefer_albumartist_(false),
+      api_credentials_initialized_(false),
       subscriber_(false),
       submitted_(false),
       scrobbled_(false),
       timestamp_(0),
       submit_error_(false),
-      timer_submit_(new QTimer(this)) {
+      timer_send_scrobble_requests_(new QTimer(this)) {
 
-  timer_submit_->setSingleShot(true);
-  QObject::connect(timer_submit_, &QTimer::timeout, this, &LastFMScrobbler::Submit);
+  timer_send_scrobble_requests_->setSingleShot(true);
+  QObject::connect(timer_send_scrobble_requests_, &QTimer::timeout, this, &LastFMScrobbler::SendScrobbleRequests);
 
   LastFMScrobbler::ReloadSettings();
   LoadSession();
@@ -112,11 +142,24 @@ void LastFMScrobbler::ReloadSettings() {
   Settings s;
 
   s.beginGroup(kSettingsGroup);
-  enabled_ = s.value(ScrobblerSettings::kEnabled, false).toBool();
+  enabled_ = s.value(ScrobblerSettings::kEnabled, ScrobblerSettings::kDefaultEnabled).toBool();
+  const bool use_custom_api_credentials = !HasCompiledCredentials() || s.value(LastFMSettings::kUseCustomApiCredentials, false).toBool();
+  const QString api_key = use_custom_api_credentials ? s.value(LastFMSettings::kClientId).toString() : CompiledApiKey();
+  const QString api_secret = use_custom_api_credentials ? s.value(LastFMSettings::kClientSecret).toString() : CompiledApiSecret();
   s.endGroup();
 
+  // A session granted under a since-changed API key/secret pair must not survive, and an empty key or secret can never have a valid session of its own - clear whenever either is now empty or either changed since the last (already-initialized) reload.
+  const bool api_credentials_changed = api_credentials_initialized_ && (api_key != api_key_ || api_secret != api_secret_);
+  if (api_key.isEmpty() || api_secret.isEmpty() || api_credentials_changed) {
+    ClearSession();
+  }
+  api_credentials_initialized_ = true;
+
+  api_key_ = api_key;
+  api_secret_ = api_secret;
+
   s.beginGroup(ScrobblerSettings::kSettingsGroup);
-  prefer_albumartist_ = s.value(ScrobblerSettings::kAlbumArtist, false).toBool();
+  prefer_albumartist_ = s.value(ScrobblerSettings::kAlbumArtist, ScrobblerSettings::kDefaultAlbumArtist).toBool();
   s.endGroup();
 
 }
@@ -125,9 +168,9 @@ void LastFMScrobbler::LoadSession() {
 
   Settings s;
   s.beginGroup(kSettingsGroup);
-  subscriber_ = s.value("subscriber", false).toBool();
-  username_ = s.value("username").toString();
-  session_key_ = s.value("session_key").toString();
+  subscriber_ = s.value(kSubscriber, false).toBool();
+  username_ = s.value(kUsername).toString();
+  session_key_ = s.value(kSessionKey).toString();
   s.endGroup();
 
 }
@@ -140,14 +183,19 @@ void LastFMScrobbler::ClearSession() {
 
   Settings settings;
   settings.beginGroup(kSettingsGroup);
-  settings.remove("subscriber");
-  settings.remove("username");
-  settings.remove("session_key");
+  settings.remove(kSubscriber);
+  settings.remove(kUsername);
+  settings.remove(kSessionKey);
   settings.endGroup();
 
 }
 
 void LastFMScrobbler::Authenticate() {
+
+  if (api_key_.isEmpty() || api_secret_.isEmpty()) {
+    AuthError(tr("Missing Last.fm API key and/or API secret"));
+    return;
+  }
 
   if (!local_redirect_server_) {
     local_redirect_server_ = new LocalRedirectServer(this);
@@ -161,7 +209,7 @@ void LastFMScrobbler::Authenticate() {
   }
 
   QUrlQuery url_query;
-  url_query.addQueryItem(u"api_key"_s, QLatin1String(kApiKey));
+  url_query.addQueryItem(u"api_key"_s, api_key_);
   url_query.addQueryItem(u"cb"_s, local_redirect_server_->url().toString());
   QUrl url(QString::fromLatin1(kAuthUrl));
   url.setQuery(url_query);
@@ -231,7 +279,7 @@ void LastFMScrobbler::RequestSession(const QString &token) {
 
   QUrl session_url(QString::fromLatin1(kApiUrl));
   QUrlQuery session_url_query;
-  session_url_query.addQueryItem(u"api_key"_s, QLatin1String(kApiKey));
+  session_url_query.addQueryItem(u"api_key"_s, api_key_);
   session_url_query.addQueryItem(u"method"_s, u"auth.getSession"_s);
   session_url_query.addQueryItem(u"token"_s, token);
   QString data_to_sign;
@@ -239,7 +287,7 @@ void LastFMScrobbler::RequestSession(const QString &token) {
   for (const Param &param : params) {
     data_to_sign += param.first + param.second;
   }
-  data_to_sign += QLatin1String(kSecret);
+  data_to_sign += api_secret_;
   QByteArray const digest = QCryptographicHash::hash(data_to_sign.toUtf8(), QCryptographicHash::Md5);
   const QString signature = QString::fromLatin1(digest.toHex()).rightJustified(32, u'0').toLower();
   session_url_query.addQueryItem(u"api_sig"_s, signature);
@@ -291,21 +339,21 @@ void LastFMScrobbler::AuthenticateReplyFinished(QNetworkReply *reply) {
 
   Settings s;
   s.beginGroup(kSettingsGroup);
-  s.setValue("subscriber", subscriber_);
-  s.setValue("username", username_);
-  s.setValue("session_key", session_key_);
+  s.setValue(kSubscriber, subscriber_);
+  s.setValue(kUsername, username_);
+  s.setValue(kSessionKey, session_key_);
   s.endGroup();
 
   Q_EMIT AuthenticationComplete(true);
 
-  StartSubmit();
+  Start();
 
 }
 
 QNetworkReply *LastFMScrobbler::CreateRequest(const ParamList &request_params) {
 
   ParamList params = ParamList()
-    << Param(u"api_key"_s, QLatin1String(kApiKey))
+    << Param(u"api_key"_s, api_key_)
     << Param(u"sk"_s, session_key_)
     << Param(u"lang"_s, QLocale().name().left(2).toLower())
     << request_params;
@@ -319,7 +367,7 @@ QNetworkReply *LastFMScrobbler::CreateRequest(const ParamList &request_params) {
     url_query.addQueryItem(QString::fromLatin1(encoded_param.first), QString::fromLatin1(encoded_param.second));
     data_to_sign += param.first + param.second;
   }
-  data_to_sign += QLatin1String(kSecret);
+  data_to_sign += api_secret_;
 
   QByteArray const digest = QCryptographicHash::hash(data_to_sign.toUtf8(), QCryptographicHash::Md5);
   const QString signature = QString::fromLatin1(digest.toHex()).rightJustified(32, u'0').toLower();
@@ -327,14 +375,16 @@ QNetworkReply *LastFMScrobbler::CreateRequest(const ParamList &request_params) {
   url_query.addQueryItem(u"api_sig"_s, QString::fromLatin1(QUrl::toPercentEncoding(signature)));
   url_query.addQueryItem(u"format"_s, u"json"_s);
 
-  return CreatePostRequest(QUrl(QString::fromLatin1(kApiUrl)), url_query);
+  QNetworkReply *reply = CreatePostRequest(QUrl(QString::fromLatin1(kApiUrl)), url_query);
+  reply->setProperty(kReplySessionKeyProperty, session_key_);
+  return reply;
 
 }
 
 JsonBaseRequest::JsonObjectResult LastFMScrobbler::ParseJsonObject(QNetworkReply *reply) {
 
   if (reply->error() != QNetworkReply::NoError && reply->error() < 200) {
-    return ReplyDataResult(ErrorCode::NetworkError, QStringLiteral("%1 (%2)").arg(reply->errorString()).arg(reply->error()));
+    return ReplyDataResult(ErrorCode::NetworkError, QStringLiteral("%1 (%2)").arg(reply->errorString(), QString::number(reply->error())));
   }
 
   JsonObjectResult result(ErrorCode::Success);
@@ -342,6 +392,9 @@ JsonBaseRequest::JsonObjectResult LastFMScrobbler::ParseJsonObject(QNetworkReply
   if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).isValid()) {
     result.http_status_code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
   }
+
+  // A revoked session is reported with HTTP code 403 and an error in the reply.
+  bool session_rejected = reply->error() == QNetworkReply::AuthenticationRequiredError;
 
   const QByteArray data = reply->readAll();
   if (!data.isEmpty()) {
@@ -351,9 +404,11 @@ JsonBaseRequest::JsonObjectResult LastFMScrobbler::ParseJsonObject(QNetworkReply
       const QJsonObject json_object = json_document.object();
       if (json_object.contains("error"_L1) && json_object.contains("message"_L1)) {
         const int error = json_object["error"_L1].toInt();
+        if (error == static_cast<int>(ScrobbleErrorCode::InvalidSessionKey)) session_rejected = true;
         const QString message = json_object["message"_L1].toString();
         result.error_code = ErrorCode::APIError;
-        result.error_message = QStringLiteral("%1 (%2)").arg(message).arg(error);
+        result.api_error = error;
+        result.error_message = QStringLiteral("%1 (%2)").arg(message, QString::number(error));
       }
       else {
         result.json_object = json_document.object();
@@ -368,7 +423,7 @@ JsonBaseRequest::JsonObjectResult LastFMScrobbler::ParseJsonObject(QNetworkReply
   if (result.error_code != ErrorCode::APIError) {
     if (reply->error() != QNetworkReply::NoError) {
       result.error_code = ErrorCode::NetworkError;
-      result.error_message = QStringLiteral("%1 (%2)").arg(reply->errorString()).arg(reply->error());
+      result.error_message = QStringLiteral("%1 (%2)").arg(reply->errorString(), QString::number(reply->error()));
     }
     else if (result.http_status_code != 200) {
       result.error_code = ErrorCode::HttpError;
@@ -376,7 +431,8 @@ JsonBaseRequest::JsonObjectResult LastFMScrobbler::ParseJsonObject(QNetworkReply
     }
   }
 
-  if (reply->error() == QNetworkReply::AuthenticationRequiredError) {
+  // The session can have been replaced since the request was made, by logging in again.
+  if (session_rejected && reply->property(kReplySessionKeyProperty).toString() == session_key_) {
     ClearSession();
   }
 
@@ -460,31 +516,37 @@ void LastFMScrobbler::Scrobble(const Song &song) {
     return;
   }
 
-  StartSubmit(true);
+  Start(true);
 
 }
 
-void LastFMScrobbler::StartSubmit(const bool initial) {
+void LastFMScrobbler::Start(const bool initial) {
 
   if (!submitted_ && cache_->Count() > 0) {
     if (initial && settings_->submit_delay() <= 0 && !submit_error_) {
-      if (timer_submit_->isActive()) {
-        timer_submit_->stop();
+      if (timer_send_scrobble_requests_->isActive()) {
+        timer_send_scrobble_requests_->stop();
       }
-      Submit();
+      SendScrobbleRequests();
     }
-    else if (!timer_submit_->isActive()) {
-      int submit_delay = static_cast<int>(std::max(settings_->submit_delay(), submit_error_ ? 30 : 5) * kMsecPerSec);
-      timer_submit_->setInterval(submit_delay);
-      timer_submit_->start();
+    else if (!timer_send_scrobble_requests_->isActive()) {
+      const int submit_delay = static_cast<int>(std::max(settings_->submit_delay(), submit_error_ ? 30 : 5) * kMsecPerSec);
+      timer_send_scrobble_requests_->setInterval(submit_delay);
+      timer_send_scrobble_requests_->start();
     }
   }
 
 }
 
-void LastFMScrobbler::Submit() {
+void LastFMScrobbler::Stop() {
 
-  if (!enabled() || !authenticated() || settings_->offline()) return;
+  timer_send_scrobble_requests_->stop();
+
+}
+
+void LastFMScrobbler::SendScrobbleRequests() {
+
+  if (!settings_->enabled() || settings_->offline() || !enabled() || !authenticated()) return;
 
   qLog(Debug) << name_ << "Submitting scrobbles.";
 
@@ -496,6 +558,8 @@ void LastFMScrobbler::Submit() {
   for (int ii = 0; ii < all_cache_items.count(); ii++) {
     ScrobblerCacheItemPtr cache_item = all_cache_items.at(ii);
     if (cache_item->sent) continue;
+    // An item of a rejected request is sent alone, so only the item which was rejected is dropped.
+    if (cache_item->error && cache_items_sent.count() > 0) break;
     cache_item->sent = true;
     cache_items_sent << cache_item;
     params << Param(u"%1[%2]"_s.arg(u"artist"_s).arg(i), prefer_albumartist_ ? cache_item->metadata.effective_albumartist() : cache_item->metadata.artist);
@@ -512,7 +576,7 @@ void LastFMScrobbler::Submit() {
       params << Param(u"%1[%2]"_s.arg("trackNumber"_L1).arg(i), QString::number(cache_item->metadata.track));
     }
     ++i;
-    if (cache_items_sent.count() >= kScrobblesPerRequest) break;
+    if (cache_items_sent.count() >= kScrobblesPerRequest || cache_item->error) break;
   }
 
   if (cache_items_sent.count() <= 0) return;
@@ -535,10 +599,26 @@ void LastFMScrobbler::ScrobbleRequestFinished(QNetworkReply *reply, ScrobblerCac
 
   const JsonObjectResult json_object_result = ParseJsonObject(reply);
   if (!json_object_result.success()) {
+    // A request can be rejected because of one of its items, then the items are sent alone, and only the item which was rejected is dropped, otherwise the same items are sent again, and no later scrobbles are sent.
+    if (json_object_result.error_code == ErrorCode::APIError && IsItemRejected(json_object_result.api_error)) {
+      if (cache_items.count() == 1) {
+        const ScrobbleMetadata &metadata = cache_items.first()->metadata;
+        Error(tr("Unable to scrobble %1 - %2 because of error: %3").arg(metadata.effective_albumartist(), metadata.title, json_object_result.error_message));
+        cache_->Flush(cache_items);
+      }
+      else {
+        Error(json_object_result.error_message);
+        cache_->SetError(cache_items);
+        cache_->ClearSent(cache_items);
+      }
+      submit_error_ = false;
+      Start();
+      return;
+    }
     Error(json_object_result.error_message);
     cache_->ClearSent(cache_items);
     submit_error_ = true;
-    StartSubmit();
+    Start();
     return;
   }
   const QJsonObject &json_object = json_object_result.json_object;
@@ -548,43 +628,43 @@ void LastFMScrobbler::ScrobbleRequestFinished(QNetworkReply *reply, ScrobblerCac
 
   if (!json_object.contains("scrobbles"_L1)) {
     Error(u"Json reply from server is missing scrobbles."_s, json_object);
-    StartSubmit();
+    Start();
     return;
   }
 
   const QJsonValue value_scrobbles = json_object["scrobbles"_L1];
   if (!value_scrobbles.isObject()) {
     Error(u"Json scrobbles is not an object."_s, json_object);
-    StartSubmit();
+    Start();
     return;
   }
   const QJsonObject object_scrobbles = value_scrobbles.toObject();
   if (object_scrobbles.isEmpty()) {
     Error(u"Json scrobbles object is empty."_s, value_scrobbles);
-    StartSubmit();
+    Start();
     return;
   }
   if (!object_scrobbles.contains("@attr"_L1) || !object_scrobbles.contains("scrobble"_L1)) {
     Error(u"Json scrobbles object is missing values."_s, object_scrobbles);
-    StartSubmit();
+    Start();
     return;
   }
 
   const QJsonValue value_attr = object_scrobbles["@attr"_L1];
   if (!value_attr.isObject()) {
     Error(u"Json scrobbles attr is not an object."_s, value_attr);
-    StartSubmit();
+    Start();
     return;
   }
   const QJsonObject object_attr = value_attr.toObject();
   if (object_attr.isEmpty()) {
     Error(u"Json scrobbles attr is empty."_s, value_attr);
-    StartSubmit();
+    Start();
     return;
   }
   if (!object_attr.contains("accepted"_L1) || !object_attr.contains("ignored"_L1)) {
     Error(u"Json scrobbles attr is missing values."_s, object_attr);
-    StartSubmit();
+    Start();
     return;
   }
   int accepted = object_attr["accepted"_L1].toInt();
@@ -599,7 +679,7 @@ void LastFMScrobbler::ScrobbleRequestFinished(QNetworkReply *reply, ScrobblerCac
     QJsonObject obj_scrobble = value_scrobble.toObject();
     if (obj_scrobble.isEmpty()) {
       Error(u"Json scrobbles scrobble object is empty."_s, obj_scrobble);
-      StartSubmit();
+      Start();
       return;
     }
     array_scrobble.append(obj_scrobble);
@@ -608,13 +688,13 @@ void LastFMScrobbler::ScrobbleRequestFinished(QNetworkReply *reply, ScrobblerCac
     array_scrobble = value_scrobble.toArray();
     if (array_scrobble.isEmpty()) {
       Error(u"Json scrobbles scrobble array is empty."_s, value_scrobble);
-      StartSubmit();
+      Start();
       return;
     }
   }
   else {
     Error(u"Json scrobbles scrobble is not an object or array."_s, value_scrobble);
-    StartSubmit();
+    Start();
     return;
   }
 
@@ -680,7 +760,20 @@ void LastFMScrobbler::ScrobbleRequestFinished(QNetworkReply *reply, ScrobblerCac
 
   }
 
-  StartSubmit();
+  Start();
+
+}
+
+bool LastFMScrobbler::IsItemRejected(const int api_error) {
+
+  // Only errors which one item can cause, other errors, like a wrong API key or secret, or an invalid session, are for all items, they would all be dropped.
+  switch (static_cast<ScrobbleErrorCode>(api_error)) {
+    case ScrobbleErrorCode::InvalidParameters:
+    case ScrobbleErrorCode::InvalidResourceSpecified:
+      return true;
+    default:
+      return false;
+  }
 
 }
 
@@ -872,7 +965,7 @@ void LastFMScrobbler::LoveRequestFinished(QNetworkReply *reply) {
     if (json_obj_error.contains("code"_L1) && json_obj_error.contains("#text"_L1)) {
       int code = json_obj_error["code"_L1].toInt();
       QString text = json_obj_error["#text"_L1].toString();
-      QString error_reason = QStringLiteral("%1 (%2)").arg(text).arg(code);
+      QString error_reason = QStringLiteral("%1 (%2)").arg(text, QString::number(code));
       Error(error_reason);
       return;
     }

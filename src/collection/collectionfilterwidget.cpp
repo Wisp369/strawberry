@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2019-2022, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -166,11 +166,11 @@ void CollectionFilterWidget::Init(CollectionModel *model, CollectionFilter *filt
     QObject::disconnect(group_by_dialog_, nullptr, model_, nullptr);
     const QList<QAction*> actions = filter_max_ages_.keys();
     for (QAction *action : actions) {
-      QObject::disconnect(action, &QAction::triggered, model_, nullptr);
+      QObject::disconnect(action, &QAction::triggered, this, nullptr);
     }
     const QList<QAction*> filter_actions = filter_min_rating_.keys();
     for (QAction *action : filter_actions) {
-      QObject::disconnect(action, &QAction::triggered, model_, nullptr);
+      QObject::disconnect(action, &QAction::triggered, this, nullptr);
     }
   }
 
@@ -179,19 +179,18 @@ void CollectionFilterWidget::Init(CollectionModel *model, CollectionFilter *filt
 
   // Connect signals
   QObject::connect(model_, &CollectionModel::GroupingChanged, group_by_dialog_, &GroupByDialog::CollectionGroupingChanged);
-  QObject::connect(model_, &CollectionModel::GroupingChanged, this, &CollectionFilterWidget::GroupingChanged);
   QObject::connect(group_by_dialog_, &GroupByDialog::Accepted, model_, &CollectionModel::SetGroupBy);
 
   const QList<QAction*> actions = filter_max_ages_.keys();
   for (QAction *action : actions) {
     const int filter_max_age = filter_max_ages_.value(action);
-    QObject::connect(action, &QAction::triggered, this, [this, filter_max_age]() { model_->SetFilterMaxAge(filter_max_age); } );
+    QObject::connect(action, &QAction::triggered, this, [this, filter_max_age]() { if (filter_) filter_->SetFilterMaxAge(filter_max_age); } );
   }
 
   const QList<QAction*> filter_actions = filter_min_rating_.keys();
   for (QAction *action : filter_actions) {
     const float filter_min_rate = filter_min_rating_.value(action);
-    QObject::connect(action, &QAction::triggered, this, [this, filter_min_rate]() { model_->SetFilterMinRating(filter_min_rate); } );
+    QObject::connect(action, &QAction::triggered, this, [this, filter_min_rate]() { if (filter_) filter_->SetFilterMinRating(filter_min_rate); } );
   }
 
   // Load settings
@@ -211,7 +210,11 @@ void CollectionFilterWidget::Init(CollectionModel *model, CollectionFilter *filt
       model_->SetGroupBy(CollectionModel::Grouping(CollectionModel::GroupBy::AlbumArtist, CollectionModel::GroupBy::AlbumDisc, CollectionModel::GroupBy::None), false);
     }
     s.endGroup();
+    CheckCurrentGrouping(model_->GetGroupBy());
   }
+
+  // GroupingChanged() saves the grouping, so connect it after restoring the grouping from the settings.
+  QObject::connect(model_, &CollectionModel::GroupingChanged, this, &CollectionFilterWidget::GroupingChanged);
 
 }
 
@@ -238,9 +241,12 @@ void CollectionFilterWidget::ReloadSettings() {
 
   Settings s;
   s.beginGroup(AppearanceSettings::kSettingsGroup);
-  int iconsize = s.value(AppearanceSettings::kIconSizeConfigureButtons, 20).toInt();
+  int iconsize = s.value(AppearanceSettings::kIconSizeConfigureButtons, AppearanceSettings::kDefaultIconSizeConfigureButtons).toInt();
   s.endGroup();
   ui_->options->setIconSize(QSize(iconsize, iconsize));
+  for (QToolButton *button : std::as_const(buttons_)) {
+    button->setIconSize(QSize(iconsize, iconsize));
+  }
   ui_->search_field->setIconSize(iconsize);
 
 }
@@ -281,6 +287,7 @@ void CollectionFilterWidget::UpdateGroupByActions() {
 
   if (group_by_group_) {
     QObject::disconnect(group_by_group_, nullptr, this, nullptr);
+    qDeleteAll(group_by_group_->actions());
     delete group_by_group_;
   }
 
@@ -324,12 +331,12 @@ QActionGroup *CollectionFilterWidget::CreateGroupByActions(const QString &saved_
   // Read saved groupings
   Settings s;
   s.beginGroup(saved_groupings_settings_group);
-  int version = s.value("version").toInt();
+  int version = s.value(SavedGroupingManager::kVersion).toInt();
   if (version == 1) {
     QStringList saved = s.childKeys();
     for (int i = 0; i < saved.size(); ++i) {
       const QString &name = saved.at(i);
-      if (name == "version"_L1) continue;
+      if (name == QLatin1String(SavedGroupingManager::kVersion)) continue;
       QByteArray bytes = s.value(name).toByteArray();
       QDataStream ds(&bytes, QIODevice::ReadOnly);
       CollectionModel::Grouping g;
@@ -341,7 +348,7 @@ QActionGroup *CollectionFilterWidget::CreateGroupByActions(const QString &saved_
     QStringList saved = s.childKeys();
     for (int i = 0; i < saved.size(); ++i) {
       const QString &name = saved.at(i);
-      if (name == "version"_L1) continue;
+      if (name == QLatin1String(SavedGroupingManager::kVersion)) continue;
       s.remove(name);
     }
   }
@@ -389,7 +396,7 @@ void CollectionFilterWidget::SaveGroupBy() {
   QByteArray buffer;
   QDataStream datastream(&buffer, QIODevice::WriteOnly);
   datastream << model_->GetGroupBy();
-  s.setValue("version", u"1"_s);
+  s.setValue(SavedGroupingManager::kVersion, u"1"_s);
   s.setValue(QUrl::toPercentEncoding(name), buffer);
   s.endGroup();
 
@@ -434,6 +441,8 @@ void CollectionFilterWidget::GroupByClicked(QAction *action) {
     group_by_dialog_->show();
     return;
   }
+
+  if (!model_) return;
 
   CollectionModel::Grouping g = action->property("group_by").value<CollectionModel::Grouping>();
   model_->SetGroupBy(g);
@@ -489,7 +498,9 @@ void CollectionFilterWidget::SetFilterMode(CollectionFilterOptions::FilterMode f
   ui_->search_field->clear();
   ui_->search_field->setEnabled(filter_mode == CollectionFilterOptions::FilterMode::All);
 
-  model_->SetFilterMode(filter_mode);
+  if (!filter_) return;
+
+  filter_->SetFilterMode(filter_mode);
 
 }
 
@@ -503,6 +514,15 @@ void CollectionFilterWidget::SetAgeFilterEnabled(bool enabled) {
 
 void CollectionFilterWidget::SetGroupByEnabled(bool enabled) {
   group_by_menu_->setEnabled(enabled);
+}
+
+void CollectionFilterWidget::AddButton(QToolButton *button) {
+
+  button->setAutoRaise(true);
+  button->setIconSize(ui_->options->iconSize());
+  ui_->horizontalLayout->insertWidget(ui_->horizontalLayout->indexOf(ui_->options), button);
+  buttons_ << button;
+
 }
 
 void CollectionFilterWidget::AddMenuAction(QAction *action) {
@@ -537,6 +557,8 @@ void CollectionFilterWidget::keyReleaseEvent(QKeyEvent *e) {
 
 void CollectionFilterWidget::FilterTextChanged(const QString &text) {
 
+  if (!model_) return;
+
   const bool delay = (delay_behaviour_ == DelayBehaviour::AlwaysDelayed) || (delay_behaviour_ == DelayBehaviour::DelayedOnLargeLibraries && !text.isEmpty() && text.length() < 3 && model_->total_song_count() >= 100000);
 
   if (delay) {
@@ -551,7 +573,7 @@ void CollectionFilterWidget::FilterTextChanged(const QString &text) {
 
 void CollectionFilterWidget::FilterDelayTimeout() {
 
-  if (filter_applies_to_model_) {
+  if (filter_applies_to_model_ && filter_) {
     filter_->SetFilterString(ui_->search_field->text());
   }
 

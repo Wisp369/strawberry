@@ -2,7 +2,7 @@
 *   Copyright (C) 2003-2005 by Mark Kretschmann <markey@web.de>           *
 *   Copyright (C) 2005 by Jakub Stachowski <qbast@go2.pl>                 *
 *   Copyright (C) 2006 Paul Cifarelli <paul@cifarelli.net>                *
-*   Copyright (C) 2017-2024 Jonas Kvinge <jonas@jkvinge.net>              *
+*   Copyright (C) 2017-2026 Jonas Kvinge <jonas@jkvinge.net>              *
 *                                                                         *
 *   This program is free software; you can redistribute it and/or modify  *
 *   it under the terms of the GNU General Public License as published by  *
@@ -52,15 +52,19 @@ class TaskManager;
 class GstEngine : public EngineBase, public GstBufferConsumer {
   Q_OBJECT
 
+  friend class GstEngineTest;
+
  public:
   explicit GstEngine(SharedPtr<TaskManager> task_manager, QObject *parent = nullptr);
   ~GstEngine() override;
 
   static const char *kAutoSink;
   static const char *kALSASink;
+  static const char *kASIOSink;
 
   bool Init() override;
   State state() const override;
+  State actual_state() const override;
   void StartPreloading(const QUrl &media_url, const QUrl &stream_url, const bool force_stop_at_end, const qint64 beginning_offset_nanosec, const qint64 end_offset_nanosec) override;
   bool Load(const QUrl &media_url, const QUrl &stream_url, const EngineBase::TrackChangeFlags change, const bool force_stop_at_end, const quint64 beginning_offset_nanosec, const qint64 end_offset_nanosec, const std::optional<double> ebur128_integrated_loudness_lufs) override;
   bool Play(const bool pause, const quint64 offset_nanosec) override;
@@ -71,6 +75,7 @@ class GstEngine : public EngineBase, public GstBufferConsumer {
 
  protected:
   void SetVolumeSW(const uint volume) override;
+  void SetMuteSW(const bool mute) override;
 
  public:
   qint64 position_nanosec() const override;
@@ -83,6 +88,7 @@ class GstEngine : public EngineBase, public GstBufferConsumer {
   bool CustomDeviceSupport(const QString &output) const override;
   bool ALSADeviceSupport(const QString &output) const override;
   bool ExclusiveModeSupport(const QString &output) const override;
+  bool FadingSupport(const QString &output) const override;
 
   void ConsumeBuffer(GstBuffer *buffer, const int pipeline_id, const QString &format) override;
 
@@ -96,7 +102,7 @@ class GstEngine : public EngineBase, public GstBufferConsumer {
   void SetStereoBalance(const float value) override;
 
   // Set whether equalizer is enabled
-  void SetEqualizerEnabled(const bool) override;
+  void SetEqualizerEnabled(const bool enabled) override;
 
   // Set equalizer preamp and gains, range -100..100. Gains are 10 values.
   void SetEqualizerParameters(const int preamp, const QList<int> &band_gains) override;
@@ -115,7 +121,7 @@ class GstEngine : public EngineBase, public GstBufferConsumer {
   void FadeoutFinished(const int pipeline_id);
   void FadeoutPauseFinished();
   void SeekNow();
-  void PlayDone(const GstStateChangeReturn ret, const bool pause, const quint64 offset_nanosec, const int pipeline_id);
+  void PlayDone(const GstStateChangeReturn ret, const bool pause, const int pipeline_id);
 
   void BufferingStarted();
   void BufferingProgress(int percent);
@@ -141,6 +147,7 @@ class GstEngine : public EngineBase, public GstBufferConsumer {
   void UpdateScope(int chunk_length);
 
   static void StreamDiscovered(GstDiscoverer *discoverer, GstDiscovererInfo *info, GError *error, gpointer self);
+  void StreamDiscoveredMetadata(const QByteArray &discovered_url, EngineMetadata engine_metadata);
   static void StreamDiscoveryFinished(GstDiscoverer *discoverer, gpointer self);
   static QString GSTdiscovererErrorMessage(GstDiscovererResult result);
 
@@ -177,6 +184,9 @@ class GstEngine : public EngineBase, public GstBufferConsumer {
   QTimer *seek_timer_;
   bool waiting_to_seek_;
   quint64 seek_pos_;
+  // The pipeline and its track the waiting seek is for, it's not applied to another pipeline or track.
+  int seek_pipeline_id_;
+  int seek_track_changes_;
 
   int timer_id_;
 

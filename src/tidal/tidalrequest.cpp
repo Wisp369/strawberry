@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -25,11 +25,13 @@
 #include <QByteArray>
 #include <QByteArrayList>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
 #include <QImage>
 #include <QImageReader>
 #include <QNetworkRequest>
 #include <QNetworkReply>
+#include <QSslError>
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QJsonValue>
@@ -59,6 +61,38 @@ constexpr int kMaxConcurrentArtistAlbumsRequests = 3;
 constexpr int kMaxConcurrentAlbumSongsRequests = 3;
 constexpr int kMaxConcurrentAlbumCoverRequests = 1;
 constexpr int kFlushRequestsDelay = 200;
+
+// Returns a label for the audio quality of a Tidal album or track object, for example "Hi-Res, Dolby Atmos".
+// The audioQuality value can't be used, it's LOSSLESS for hi-res albums and LOW for Dolby Atmos only albums.
+QString AudioQualityLabel(const QJsonObject &json_obj) {
+
+  QStringList tags;
+  const QJsonArray array_tags = json_obj["mediaMetadata"_L1].toObject()["tags"_L1].toArray();
+  for (const QJsonValue &value_tag : array_tags) {
+    tags << value_tag.toString();
+  }
+
+  QStringList audio_modes;
+  const QJsonArray array_audio_modes = json_obj["audioModes"_L1].toArray();
+  for (const QJsonValue &value_audio_mode : array_audio_modes) {
+    audio_modes << value_audio_mode.toString();
+  }
+
+  QStringList labels;
+  if (tags.contains("HIRES_LOSSLESS"_L1)) {
+    labels << u"Hi-Res"_s;
+  }
+  else if (tags.contains("LOSSLESS"_L1)) {
+    labels << u"Lossless"_s;
+  }
+  if (tags.contains("DOLBY_ATMOS"_L1) || audio_modes.contains("DOLBY_ATMOS"_L1)) {
+    labels << u"Dolby Atmos"_s;
+  }
+
+  return labels.join(", "_L1);
+
+}
+
 }  // namespace
 
 TidalRequest::TidalRequest(TidalService *service, TidalUrlHandler *url_handler, const SharedPtr<NetworkAccessManager> network, const Type query_type, QObject *parent)
@@ -480,7 +514,8 @@ void TidalRequest::ArtistsFinishCheck(const int limit, const int offset, const i
 
   if (finished_) return;
 
-  if ((limit == 0 || limit > artists_received) && artists_received_ < artists_total_) {
+  // A page without items doesn't move the offset, so the same page would be requested again, maybe forever, the total can count items which are not returned.
+  if (artists_received > 0 && (limit == 0 || limit > artists_received) && artists_received_ < artists_total_) {
     int offset_next = offset + artists_received;
     if (offset_next > 0 && offset_next < artists_total_) {
       if (query_type_ == Type::FavouriteArtists) AddArtistsRequest(offset_next);
@@ -643,6 +678,7 @@ void TidalRequest::AlbumsReceived(QNetworkReply *reply, const Artist &artist_req
         album.album_id = QString::number(object_item["id"_L1].toInt());
       }
       album.album = object_item["title"_L1].toString();
+      album.quality = AudioQualityLabel(object_item);
       if (service_->album_explicit() && object_item.contains("explicit"_L1)) {
         album.album_explicit = object_item["explicit"_L1].toVariant().toBool();
         if (album.album_explicit && !album.album.isEmpty()) {
@@ -719,6 +755,8 @@ void TidalRequest::AlbumsReceived(QNetworkReply *reply, const Artist &artist_req
   }
 
   if (query_type_ == Type::FavouriteAlbums || query_type_ == Type::SearchAlbums) {
+    // The total number of albums is in every reply, so set it here, otherwise the progress stays at 0.
+    albums_total_ = albums_total;
     albums_received_ += albums_received;
     Q_EMIT UpdateProgress(query_id_, GetProgress(albums_received_, albums_total_));
   }
@@ -729,7 +767,8 @@ void TidalRequest::AlbumsFinishCheck(const Artist &artist, const int limit, cons
 
   if (finished_) return;
 
-  if (limit == 0 || limit > albums_received) {
+  // A page without items doesn't move the offset, so the same page would be requested again, maybe forever, the total can count items which are not returned.
+  if (albums_received > 0 && (limit == 0 || limit > albums_received)) {
     int offset_next = offset + albums_received;
     if (offset_next > 0 && offset_next < albums_total) {
       switch (query_type_) {
@@ -912,13 +951,21 @@ void TidalRequest::SongsReceived(QNetworkReply *reply, const Artist &artist, con
     songs << song;
   }
 
+  SongMap available_songs;
   for (Song song : std::as_const(songs)) {
     if (compilation) song.set_compilation_detected(true);
     if (!multidisc) song.set_disc(0);
     songs_.insert(song.song_id(), song);
+    available_songs.insert(song.song_id(), song);
+  }
+  if (!available_songs.isEmpty()) {
+    Q_EMIT SongsAvailable(query_id_, available_songs);
   }
 
-  if (query_type_ == Type::FavouriteSongs || query_type_ == Type::SearchSongs) {
+  // Replies for the songs of an album, like when fetching the albums of searched songs, have the total number of songs in the album, their progress is updated by album instead.
+  if ((query_type_ == Type::FavouriteSongs || query_type_ == Type::SearchSongs) && album.album_id.isEmpty()) {
+    // The total number of songs is in every reply, so set it here, otherwise the progress stays at 0.
+    songs_total_ = songs_total;
     songs_received_ += songs_received;
     Q_EMIT UpdateProgress(query_id_, GetProgress(songs_received_, songs_total_));
   }
@@ -929,7 +976,8 @@ void TidalRequest::SongsFinishCheck(const Artist &artist, const Album &album, co
 
   if (finished_) return;
 
-  if (limit == 0 || limit > songs_received) {
+  // A page without items doesn't move the offset, so the same page would be requested again, maybe forever, the total can count items which are not returned.
+  if (songs_received > 0 && (limit == 0 || limit > songs_received)) {
     int offset_next = offset + songs_received;
     if (offset_next > 0 && offset_next < songs_total) {
       switch (query_type_) {
@@ -1101,6 +1149,8 @@ void TidalRequest::ParseSong(Song &song, const QJsonObject &json_obj, const Arti
   }
   song.set_comment(copyright);
   song.set_genre(genre);
+  // Tracks from a song search only have the album ID and title, so use the quality of the track, which is normally the same as the album.
+  song.set_album_quality(album.quality.isEmpty() ? AudioQualityLabel(json_obj) : album.quality);
   song.set_directory_id(0);
   song.set_filetype(Song::FileType::Stream);
   song.set_filesize(0);
@@ -1176,6 +1226,13 @@ void TidalRequest::FlushAlbumCoverRequests() {
 
     AlbumCoverRequest request = album_cover_requests_queue_.dequeue();
     QNetworkReply *reply = CreateGetRequest(request.url);
+    // Certificate errors for album covers are only warnings, they don't mean that songs are missing.
+    QObject::disconnect(reply, &QNetworkReply::sslErrors, this, &HttpBaseRequest::HandleSSLErrors);
+    QObject::connect(reply, &QNetworkReply::sslErrors, this, [](const QList<QSslError> &ssl_errors) {
+      for (const QSslError &ssl_error : ssl_errors) {
+        Warn(ssl_error.errorString());
+      }
+    });
     QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, request]() { AlbumCoverReceived(reply, request.album_id, request.url, request.filename); });
 
     ++album_covers_requests_active_;
@@ -1210,13 +1267,13 @@ void TidalRequest::AlbumCoverReceived(QNetworkReply *reply, const QString &album
   }
 
   if (reply->error() != QNetworkReply::NoError) {
-    Error(QStringLiteral("%1 (%2)").arg(reply->errorString()).arg(reply->error()));
+    Warn(QStringLiteral("%1 (%2)").arg(reply->errorString(), QString::number(reply->error())));
     album_covers_requests_sent_.remove(album_id);
     return;
   }
 
   if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
-    Error(QStringLiteral("Received HTTP code %1 for %2.").arg(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()).arg(url.toString()));
+    Warn(QStringLiteral("Received HTTP code %1 for %2.").arg(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()).arg(url.toString()));
     if (album_covers_requests_sent_.contains(album_id)) album_covers_requests_sent_.remove(album_id);
     return;
   }
@@ -1226,14 +1283,14 @@ void TidalRequest::AlbumCoverReceived(QNetworkReply *reply, const QString &album
     mimetype = mimetype.left(mimetype.indexOf(u';'));
   }
   if (!ImageUtils::SupportedImageMimeTypes().contains(mimetype, Qt::CaseInsensitive) && !ImageUtils::SupportedImageFormats().contains(mimetype, Qt::CaseInsensitive)) {
-    Error(QStringLiteral("Unsupported mimetype for image reader %1 for %2").arg(mimetype, url.toString()));
+    Warn(QStringLiteral("Unsupported mimetype for image reader %1 for %2").arg(mimetype, url.toString()));
     if (album_covers_requests_sent_.contains(album_id)) album_covers_requests_sent_.remove(album_id);
     return;
   }
 
   const QByteArray data = reply->readAll();
   if (data.isEmpty()) {
-    Error(QStringLiteral("Received empty image data for %1").arg(url.toString()));
+    Warn(QStringLiteral("Received empty image data for %1").arg(url.toString()));
     if (album_covers_requests_sent_.contains(album_id)) album_covers_requests_sent_.remove(album_id);
     return;
   }
@@ -1255,13 +1312,13 @@ void TidalRequest::AlbumCoverReceived(QNetworkReply *reply, const QString &album
       }
     }
     else {
-      Error(QStringLiteral("Error saving image data to %1").arg(filename));
+      Warn(QStringLiteral("Error saving image data to %1").arg(filename));
       if (album_covers_requests_sent_.contains(album_id)) album_covers_requests_sent_.remove(album_id);
     }
   }
   else {
     if (album_covers_requests_sent_.contains(album_id)) album_covers_requests_sent_.remove(album_id);
-    Error(QStringLiteral("Error decoding image data from %1").arg(url.toString()));
+    Warn(QStringLiteral("Error decoding image data from %1").arg(url.toString()));
   }
 
 }
@@ -1308,7 +1365,7 @@ void TidalRequest::FinishCheck() {
       }
     }
     else {
-      Q_EMIT Results(query_id_, songs_);
+      Q_EMIT Results(query_id_, songs_, error_);
     }
   }
 
@@ -1316,6 +1373,7 @@ void TidalRequest::FinishCheck() {
 
 int TidalRequest::GetProgress(const int count, const int total) {
 
+  if (total <= 0) return 0;
   return static_cast<int>((static_cast<float>(count) / static_cast<float>(total)) * 100.0F);
 
 }

@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -65,11 +65,11 @@ class CDDADevice : public ConnectedDevice {
                                   const bool first_time,
                                   QObject *parent = nullptr);
 
-  ~CDDADevice();
+  ~CDDADevice() override;
 
   bool Init() override;
-  bool CopyToStorage(const CopyJob&, QString&) override { return false; }
-  bool DeleteFromStorage(const MusicStorage::DeleteJob&) override { return false; }
+  bool CopyToStorage(const CopyJob &job, QString &error_text) override { Q_UNUSED(job) Q_UNUSED(error_text) return false; }
+  bool DeleteFromStorage(const MusicStorage::DeleteJob &job) override { Q_UNUSED(job) return false; }
 
   static QStringList url_schemes() { return QStringList() << QStringLiteral("cdda"); }
 
@@ -85,8 +85,18 @@ class CDDADevice : public ConnectedDevice {
   void SongLoadingFinished();
 
  private:
+  enum class MediaState {
+    Unknown,
+    NoMedia,
+    MediaReady
+  };
+
+  MediaState GetMediaState() const;
+
+ private:
   CDDASongLoader cdda_song_loader_;
   CdIo_t *cdio_;
+  MediaState media_state_;
   QTimer *timer_disc_changed_;
 };
 

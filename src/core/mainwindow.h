@@ -24,7 +24,6 @@
 
 #include "config.h"
 
-#include <optional>
 
 #include <QtGlobal>
 #include <QObject>
@@ -34,6 +33,7 @@
 #include <QSortFilterProxyModel>
 #include <QAbstractItemModel>
 #include <QPersistentModelIndex>
+#include <QPointer>
 #include <QMenu>
 #include <QAction>
 #include <QPoint>
@@ -41,6 +41,7 @@
 #include <QList>
 #include <QByteArray>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
 #include <QImage>
 #include <QTimer>
@@ -61,7 +62,8 @@
 #include "covermanager/albumcoverloaderresult.h"
 #include "covermanager/albumcoverimageresult.h"
 
-class About;
+class AboutDialog;
+class Appearance;
 class Console;
 class AlbumCoverManager;
 class Application;
@@ -71,7 +73,9 @@ class CollectionFilter;
 class AlbumCoverChoiceController;
 class CommandlineOptions;
 class DeviceViewContainer;
-class EditTagDialog;
+class SongEditor;
+class TagEditor;
+class LyricsEditor;
 class Equalizer;
 class ErrorDialog;
 class FileView;
@@ -81,21 +85,26 @@ class OrganizeDialog;
 class PlaylistListContainer;
 class QueueView;
 class SystemTrayIcon;
-#ifdef HAVE_MUSICBRAINZ
+#ifdef HAVE_TAGFETCHER
 class TagFetcher;
 #endif
 class TrackSelectionDialog;
 class TranscodeDialog;
 class Ui_MainWindow;
-class StreamingSongsView;
-class StreamingTabsView;
+class StreamingLibraryView;
+class StreamingFavoritesView;
 class SmartPlaylistsViewContainer;
 #ifdef Q_OS_WIN32
 class Windows7ThumbBar;
 #endif
+#ifdef _MSC_VER
+class WinSystemMediaTransportControls;
+#endif
 class AddStreamDialog;
-class LastFMImportDialog;
 class RadioViewContainer;
+#if QT_CONFIG(sessionmanager)
+class QSessionManager;
+#endif
 
 #ifdef HAVE_DISCORD_RPC
 class DiscordRichPresence;
@@ -112,6 +121,7 @@ class MainWindow : public QMainWindow, public PlatformInterface {
                       DiscordRichPresence *discord_rich_presence,
 #endif
                       const CommandlineOptions &options,
+                      const QString &default_style,
                       QWidget *parent = nullptr);
   ~MainWindow() override;
 
@@ -151,7 +161,7 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   void ForceShowOSD(const Song &song, const bool toggle);
 
   void PlaylistMenuHidden();
-  void PlaylistRightClick(const QPoint global_pos, const QModelIndex &index);
+  void ShowPlaylistContextMenu(const QPoint global_pos, const QModelIndex &index);
   void PlaylistCurrentChanged(const QModelIndex &current);
   void PlaylistViewSelectionModelChanged();
   void PlaylistPlay();
@@ -164,7 +174,10 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   void PlaylistClearCurrent();
   void RescanSongs();
   void EditTracks();
-  void EditTagDialogAccepted();
+  void TagEditorAccepted();
+  void EditLyrics();
+  void EditSongLyrics(const Song &song);
+  void LyricsEditorAccepted();
   void RenumberTracks();
   void SelectionSetValue();
   void EditValue();
@@ -188,7 +201,7 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   void StopAfterCurrent();
 
   void SongChanged(const Song &song);
-  void VolumeChanged(const uint volume);
+  void MuteChanged(const bool mute);
 
   void CopyFilesToCollection(const QList<QUrl> &urls);
   void MoveFilesToCollection(const QList<QUrl> &urls);
@@ -224,7 +237,6 @@ class MainWindow : public QMainWindow, public PlatformInterface {
 
   void PlayingWidgetPositionChanged(const bool above_status_bar);
 
-  void SongSaveComplete(TagReaderReplyPtr reply, const QPersistentModelIndex &idx);
 
   void ShowCoverManager();
   void ShowEqualizer();
@@ -234,7 +246,12 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   void CheckShowErrorDialog();
   void ShowTranscodeDialog();
   SettingsDialog *CreateSettingsDialog();
-  EditTagDialog *CreateEditTagDialog();
+  TagEditor *CreateTagEditor();
+  LyricsEditor *CreateLyricsEditor();
+  // Gets the selected songs in the current playlist which can be edited, returns false when there are none.
+  bool GetSelectedPlaylistSongs(SongList *songs, PlaylistItemPtrList *items) const;
+  // Updates the playlist items of the songs saved by the tag editor or the lyrics editor.
+  void UpdateEditedPlaylistItems(SongEditor *song_editor, Playlist *playlist);
   void OpenSettingsDialog();
   void OpenSettingsDialogAtPage(const SettingsDialog::Page page);
 
@@ -272,7 +289,7 @@ class MainWindow : public QMainWindow, public PlatformInterface {
 
   void FocusSearchField();
 
-  void DeleteFilesFinished(const SongList &songs_with_errors);
+  void DeleteFilesFinished(const SongList &songs_with_errors, const QStringList &log);
 
   void FetchStreamingMetadata();
   void ProcessMetadataQueue();
@@ -280,7 +297,10 @@ class MainWindow : public QMainWindow, public PlatformInterface {
  public Q_SLOTS:
   void CommandlineOptionsReceived(const QByteArray &string_options);
   void Raise();
-  void Exit();
+  void Exit() override;
+#if QT_CONFIG(sessionmanager)
+  void CommitData(QSessionManager &manager);
+#endif
 
  private:
   void SaveSettings();
@@ -294,6 +314,9 @@ class MainWindow : public QMainWindow, public PlatformInterface {
 
   void SetToggleScrobblingIcon(const bool value);
 
+  bool IsActivePlaylistCurrentRow(const int row) const;
+  QModelIndex PlaylistMenuIndex() const;
+
 #ifdef HAVE_DBUS
   void UpdateTaskbarProgress(const bool visible, const double progress = 0);
 #endif
@@ -303,17 +326,28 @@ class MainWindow : public QMainWindow, public PlatformInterface {
 #ifdef Q_OS_WIN32
   Windows7ThumbBar *thumbbar_;
 #endif
+#ifdef _MSC_VER
+  WinSystemMediaTransportControls *smtc_;
+#endif
 
   Application *app_;
+  SharedPtr<Appearance> appearance_;
   SharedPtr<SystemTrayIcon> systemtrayicon_;
   OSDBase *osd_;
 #ifdef HAVE_DISCORD_RPC
   DiscordRichPresence *discord_rich_presence_;
 #endif
   Lazy<ErrorDialog> error_dialog_;
-  Lazy<About> about_dialog_;
+  Lazy<AboutDialog> about_dialog_;
   Lazy<Console> console_;
-  Lazy<EditTagDialog> edit_tag_dialog_;
+  Lazy<TagEditor> tag_editor_;
+  QPointer<Playlist> tag_editor_playlist_;
+  // The playlist of the songs set while the dialog was loading or saving the previous songs.
+  QPointer<Playlist> tag_editor_pending_playlist_;
+  Lazy<LyricsEditor> lyrics_editor_;
+  QPointer<Playlist> lyrics_editor_playlist_;
+  // The playlist of the songs set while the lyrics editor was loading or saving the previous songs.
+  QPointer<Playlist> lyrics_editor_pending_playlist_;
   AlbumCoverChoiceController *album_cover_choice_controller_;
 
   GlobalShortcutsManager *globalshortcuts_manager_;
@@ -332,7 +366,7 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   Lazy<TranscodeDialog> transcode_dialog_;
   Lazy<AddStreamDialog> add_stream_dialog_;
 
-#ifdef HAVE_MUSICBRAINZ
+#ifdef HAVE_TAGFETCHER
   ScopedPtr<TagFetcher> tag_fetcher_;
 #endif
   ScopedPtr<TrackSelectionDialog> track_selection_dialog_;
@@ -341,21 +375,25 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   SmartPlaylistsViewContainer *smartplaylists_view_;
 
 #ifdef HAVE_SUBSONIC
-  StreamingSongsView *subsonic_view_;
+  StreamingLibraryView *subsonic_view_;
 #endif
 #ifdef HAVE_TIDAL
-  StreamingTabsView *tidal_view_;
+  StreamingFavoritesView *tidal_view_;
 #endif
 #ifdef HAVE_SPOTIFY
-  StreamingTabsView *spotify_view_;
+  StreamingFavoritesView *spotify_view_;
 #endif
 #ifdef HAVE_QOBUZ
-  StreamingTabsView *qobuz_view_;
+  StreamingFavoritesView *qobuz_view_;
+#endif
+#ifdef HAVE_PLEX
+  StreamingLibraryView *plex_view_;
+#endif
+#ifdef HAVE_JELLYFIN
+  StreamingFavoritesView *jellyfin_view_;
 #endif
 
   RadioViewContainer *radio_view_;
-
-  LastFMImportDialog *lastfm_import_dialog_;
 
   QAction *collection_show_all_;
   QAction *collection_show_duplicates_;
@@ -376,13 +414,17 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   QAction *playlist_queue_;
   QAction *playlist_queue_play_next_;
   QAction *playlist_skip_;
-  QAction *playlist_add_to_another_;
+  QAction *playlist_edit_lyrics_;
+  QMenu *playlist_add_to_another_menu_;
   QList<QAction*> playlistitem_actions_;
   QAction *playlistitem_actions_separator_;
   QAction *playlist_rescan_songs_;
   QAction *playlist_fetch_metadata_;
 
-  QModelIndex playlist_menu_index_;
+  // Persistent, so it follows the row when rows change while the menu is open, like when a dynamic playlist removes the history.
+  QPersistentModelIndex playlist_menu_index_;
+  // Kept apart from the index, since the column of the index is lost when the row is removed while the menu is open, and it's set every time the menu is opened.
+  int playlist_menu_column_;
 
   QTimer *track_position_timer_;
   QTimer *track_slider_timer_;
@@ -407,9 +449,10 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   AlbumCoverImageResult album_cover_;
   bool exit_;
   int exit_count_;
+  bool exit_started_;
   bool playlists_loaded_;
   bool delete_files_;
-  std::optional<CommandlineOptions> options_;
+  QList<CommandlineOptions> pending_options_;
 
   class MetadataQueueEntry {
    public:

@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -34,7 +34,6 @@
 #include "core/song.h"
 #include "streaming/streamingservice.h"
 #include "constants/tidalsettings.h"
-#include "collection/collectionmodel.h"
 
 class QTimer;
 
@@ -72,10 +71,14 @@ class TidalService : public StreamingService {
   static const char kApiUrl[];
   static const char kResourcesUrl[];
 
+  static bool HasCompiledCredentials();
+  static QString CompiledClientId();
+
   void Exit() override;
   void ReloadSettings() override;
 
   void ClearSession();
+  void AccessTokenRejected(const QByteArray &authorization_header);
   int Search(const QString &text, const SearchType type) override;
   void CancelSearch() override;
 
@@ -90,6 +93,7 @@ class TidalService : public StreamingService {
   TidalSettings::StreamUrlMethod stream_url_method() const { return stream_url_method_; }
   bool album_explicit() const { return album_explicit_; }
   bool remove_remastered() const { return remove_remastered_; }
+  bool show_search_album_quality() const override { return show_search_album_quality_; }
 
   bool authenticated() const override;
   QByteArray authorization_header() const;
@@ -98,17 +102,17 @@ class TidalService : public StreamingService {
 
   uint GetStreamURL(const QUrl &url, QString &error);
 
-  SharedPtr<CollectionBackend> artists_collection_backend() override { return artists_collection_backend_; }
-  SharedPtr<CollectionBackend> albums_collection_backend() override { return albums_collection_backend_; }
-  SharedPtr<CollectionBackend> songs_collection_backend() override { return songs_collection_backend_; }
+  SharedPtr<CollectionBackend> artists_collection_backend() override;
+  SharedPtr<CollectionBackend> albums_collection_backend() override;
+  SharedPtr<CollectionBackend> songs_collection_backend() override;
 
-  CollectionModel *artists_collection_model() override { return artists_collection_model_; }
-  CollectionModel *albums_collection_model() override { return albums_collection_model_; }
-  CollectionModel *songs_collection_model() override { return songs_collection_model_; }
+  CollectionModel *artists_collection_model() override;
+  CollectionModel *albums_collection_model() override;
+  CollectionModel *songs_collection_model() override;
 
-  CollectionFilter *artists_collection_filter_model() override { return artists_collection_model_->filter(); }
-  CollectionFilter *albums_collection_filter_model() override { return albums_collection_model_->filter(); }
-  CollectionFilter *songs_collection_filter_model() override { return songs_collection_model_->filter(); }
+  CollectionFilter *artists_collection_filter_model() override;
+  CollectionFilter *albums_collection_filter_model() override;
+  CollectionFilter *songs_collection_filter_model() override;
 
  public Q_SLOTS:
   void StartAuthorization(const QString &client_id);
@@ -122,7 +126,7 @@ class TidalService : public StreamingService {
 
  private Q_SLOTS:
   void ExitReceived();
-  void OAuthFinished(const bool success, const QString &error);
+  void OAuthFinished(const bool success, const QString &error, const bool invalid_grant = false);
   void StartSearch();
   void ArtistsResultsReceived(const int id, const SongMap &songs, const QString &error);
   void AlbumsResultsReceived(const int id, const SongMap &songs, const QString &error);
@@ -173,6 +177,7 @@ class TidalService : public StreamingService {
   TidalSettings::StreamUrlMethod stream_url_method_;
   bool album_explicit_;
   bool remove_remastered_;
+  bool show_search_album_quality_;
 
   int pending_search_id_;
   int next_pending_search_id_;

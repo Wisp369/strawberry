@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -36,20 +36,29 @@
 using namespace Qt::Literals::StringLiterals;
 
 namespace {
-constexpr int kSearchTimeoutMs = 5000;
+// Two-stage search timeout: at kSearchEarlyTimeoutMs we finish the search if any provider has returned results so far; at kSearchTimeoutMs we finish unconditionally even if some providers haven't responded yet.
+constexpr int kSearchEarlyTimeoutMs = 6000;
+constexpr int kSearchTimeoutMs = 15000;
 constexpr int kGoodLyricsLength = 60;
 constexpr float kHighScore = 2.5;
 }  // namespace
 
-LyricsFetcherSearch::LyricsFetcherSearch(const quint64 id, const LyricsSearchRequest &request, QObject *parent)
+LyricsFetcherSearch::LyricsFetcherSearch(const quint64 id, const LyricsSearchRequest &request, const bool search, const bool synced, QObject *parent)
     : QObject(parent),
       id_(id),
       request_(request),
+      search_(search),
+      synced_(synced),
+      timer_search_early_timeout_(new QTimer(this)),
       timer_search_timeout_(new QTimer(this)),
       cancel_requested_(false),
       finished_(false) {
 
+  QObject::connect(timer_search_early_timeout_, &QTimer::timeout, this, &LyricsFetcherSearch::EarlyTimeout);
   QObject::connect(timer_search_timeout_, &QTimer::timeout, this, &LyricsFetcherSearch::SearchTimeout);
+
+  timer_search_early_timeout_->setSingleShot(true);
+  timer_search_early_timeout_->setInterval(kSearchEarlyTimeoutMs);
 
   timer_search_timeout_->setSingleShot(true);
   timer_search_timeout_->setInterval(kSearchTimeoutMs);
@@ -78,6 +87,9 @@ void LyricsFetcherSearch::Start(SharedPtr<LyricsProviders> lyrics_providers) {
 
   for (LyricsProvider *provider : std::as_const(lyrics_providers_sorted)) {
     if (!provider->is_enabled() || (provider->authentication_required() && !provider->authenticated())) continue;
+    // Only the providers with synchronized lyrics when searching for synchronized lyrics.
+    if (synced_ && !provider->synced_lyrics()) continue;
+    provider_orders_.insert(provider->name(), provider->order());
     QObject::connect(provider, &LyricsProvider::SearchFinished, this, &LyricsFetcherSearch::ProviderSearchFinished);
     const int id = lyrics_providers->NextId();
     const bool success = provider->StartSearchAsync(id, request_);
@@ -91,6 +103,7 @@ void LyricsFetcherSearch::Start(SharedPtr<LyricsProviders> lyrics_providers) {
     return;
   }
 
+  timer_search_early_timeout_->start();
   timer_search_timeout_->start();
 
 }
@@ -100,9 +113,14 @@ void LyricsFetcherSearch::ProviderSearchFinished(const int id, const LyricsSearc
   if (!pending_requests_.contains(id)) return;
   LyricsProvider *provider = pending_requests_.take(id);
 
-  LyricsSearchResults results_copy(results);
-  float higest_score = 0.0;
-  for (int i = 0; i < results_copy.count(); ++i) {
+  // Only the lyrics with synchronized lyrics when searching for synchronized lyrics.
+  LyricsSearchResults results_copy;
+  for (const LyricsSearchResult &result : results) {
+    if (!synced_ || !result.synced_lyrics.isEmpty()) {
+      results_copy << result;
+    }
+  }
+  for (int i = 0; i < results_copy.size(); ++i) {
     results_copy[i].provider = provider->name();
     results_copy[i].score = 0.0;
     if (results_copy[i].artist.compare(request_.albumartist, Qt::CaseInsensitive) == 0 || results_copy[i].artist.compare(request_.artist, Qt::CaseInsensitive) == 0) {
@@ -117,16 +135,18 @@ void LyricsFetcherSearch::ProviderSearchFinished(const int id, const LyricsSearc
     if (results_copy[i].artist.compare(request_.artist, Qt::CaseInsensitive) != 0 && results_copy[i].title.compare(request_.title, Qt::CaseInsensitive) != 0) {
       results_copy[i].score -= 1.5;
     }
-    if (results_copy[i].lyrics.length() > kGoodLyricsLength) results_copy[i].score += 1.0;
-    if (results_copy[i].score > higest_score) higest_score = results_copy[i].score;
+    if (results_copy[i].lyrics.size() > kGoodLyricsLength) results_copy[i].score += 1.0;
   }
 
   results_.append(results_copy);
-  std::stable_sort(results_.begin(), results_.end(), LyricsSearchResultCompareScore);
+  // The best lyrics first, the order of the providers decides between lyrics with the same score, not the order in which the providers replied.
+  std::stable_sort(results_.begin(), results_.end(), [this](const LyricsSearchResult &a, const LyricsSearchResult &b) { return LyricsSearchResultBetter(a, b); });
 
   if (!pending_requests_.isEmpty()) {
-    if (!results_.isEmpty() && higest_score >= kHighScore) {  // Highest score, no need to wait for other providers.
-      qLog(Debug) << "Got lyrics with high score from" << results_.last().provider << "for" << request_.artist << request_.title << "score" << results_.last().score << "finishing search.";
+    // When searching all providers, wait for all of them.
+    // With the highest score, there's no need to wait for providers after the provider of the best lyrics in the order of the providers, since they can't have better lyrics.
+    if (!search_ && !results_.isEmpty() && results_.first().score >= kHighScore && !ProviderBeforePending(results_.first().provider)) {
+      qLog(Debug) << "Got lyrics with high score from" << results_.first().provider << "for" << request_.artist << request_.title << "score" << results_.first().score << "finishing search.";
       FinishSearch();
     }
     return;
@@ -136,11 +156,24 @@ void LyricsFetcherSearch::ProviderSearchFinished(const int id, const LyricsSearc
 
 }
 
+void LyricsFetcherSearch::EarlyTimeout() {
+
+  if (finished_) return;
+
+  // Wait for the hard timeout if no provider has produced results yet, or when searching all providers.
+  if (search_ || results_.isEmpty()) return;
+
+  qLog(Debug) << "Lyrics search for" << request_.artist << request_.album << request_.title << "finishing at early timeout with" << results_.size() << "result(s) from" << pending_requests_.size() << "still-pending provider(s)";
+
+  FinishSearch();
+
+}
+
 void LyricsFetcherSearch::SearchTimeout() {
 
   if (finished_) return;
 
-  qLog(Debug) << "Lyrics search for" << request_.artist << request_.album << request_.title << "timed out for remaining" << pending_requests_.count() << "providers";
+  qLog(Debug) << "Lyrics search for" << request_.artist << request_.album << request_.title << "timed out for remaining" << pending_requests_.size() << "providers";
 
   FinishSearch();
 
@@ -154,22 +187,28 @@ void LyricsFetcherSearch::FinishSearch() {
     CancelRequests();
   }
 
+  if (timer_search_early_timeout_->isActive()) {
+    timer_search_early_timeout_->stop();
+  }
   if (timer_search_timeout_->isActive()) {
     timer_search_timeout_->stop();
   }
 
-  if (results_.isEmpty()) {
+  // Set before emitting, since the receiver can delete this search.
+  finished_ = true;
+
+  if (search_) {
+    qLog(Debug) << "Found" << results_.size() << "lyrics for" << request_.artist << request_.title;
+    Q_EMIT SearchFinished(id_, results_);
+  }
+  else if (results_.isEmpty()) {
     qLog(Debug) << "No lyrics for" << request_.artist << request_.title;
     Q_EMIT LyricsFetched(id_);
   }
   else {
-    qLog(Debug) << "Using lyrics from" << results_.last().provider << "for" << request_.artist << request_.title << "with score" << results_.last().score;
-    Q_EMIT LyricsFetched(id_, results_.constLast().provider, results_.constLast().lyrics);
+    qLog(Debug) << "Using lyrics from" << results_.first().provider << "for" << request_.artist << request_.title << "with score" << results_.first().score;
+    Q_EMIT LyricsFetched(id_, results_.constFirst());
   }
-
-  Q_EMIT SearchFinished(id_, results_);
-
-  finished_ = true;
 
 }
 
@@ -187,6 +226,22 @@ bool LyricsFetcherSearch::ProviderCompareOrder(LyricsProvider *a, LyricsProvider
   return a->order() < b->order();
 }
 
-bool LyricsFetcherSearch::LyricsSearchResultCompareScore(const LyricsSearchResult &a, const LyricsSearchResult &b) {
-  return a.score < b.score;
+bool LyricsFetcherSearch::ProviderBeforePending(const QString &provider_name) const {
+
+  // The order of the providers when the search started, the same as for sorting the lyrics, since the order can be changed in the settings during the search.
+  const int order = provider_orders_.value(provider_name);
+  for (LyricsProvider *provider : pending_requests_) {
+    if (provider_orders_.value(provider->name()) < order) return true;
+  }
+
+  return false;
+
+}
+
+bool LyricsFetcherSearch::LyricsSearchResultBetter(const LyricsSearchResult &a, const LyricsSearchResult &b) const {
+
+  if (a.score != b.score) return a.score > b.score;
+
+  return provider_orders_.value(a.provider) < provider_orders_.value(b.provider);
+
 }

@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2019-2023, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -23,6 +23,7 @@
 
 #include <utility>
 #include <memory>
+#include <optional>
 
 #include <QtGlobal>
 #include <QGuiApplication>
@@ -34,12 +35,15 @@
 #include <QDialog>
 #include <QDir>
 #include <QFile>
+#include <QSaveFile>
 #include <QFileInfo>
 #include <QMimeData>
 #include <QSet>
+#include <QHash>
 #include <QList>
 #include <QVariant>
 #include <QString>
+#include <QStringList>
 #include <QRegularExpression>
 #include <QUrl>
 #include <QImage>
@@ -48,6 +52,7 @@
 #include <QIcon>
 #include <QRect>
 #include <QFileDialog>
+#include <QMessageBox>
 #include <QLabel>
 #include <QAction>
 #include <QActionGroup>
@@ -62,13 +67,14 @@
 #include "utilities/mimeutils.h"
 #include "utilities/coveroptions.h"
 #include "utilities/coverutils.h"
+#include "utilities/imageutils.h"
 #include "utilities/screenutils.h"
+#include "dialogs/deleteconfirmationdialog.h"
 #include "core/logging.h"
 #include "core/song.h"
 #include "core/iconloader.h"
 #include "core/settings.h"
 #include "tagreader/tagreaderclient.h"
-#include "collection/collectionfilteroptions.h"
 #include "collection/collectionbackend.h"
 #include "streaming/streamingservices.h"
 #include "streaming/streamingservice.h"
@@ -83,7 +89,6 @@
 using std::make_shared;
 using namespace Qt::Literals::StringLiterals;
 
-QSet<QString> *AlbumCoverChoiceController::sImageExtensions = nullptr;
 
 AlbumCoverChoiceController::AlbumCoverChoiceController(QWidget *parent)
     : QWidget(parent),
@@ -156,10 +161,10 @@ void AlbumCoverChoiceController::ReloadSettings() {
   s.beginGroup(CoversSettings::kSettingsGroup);
   cover_options_.cover_type = static_cast<CoverOptions::CoverType>(s.value(CoversSettings::kSaveType, static_cast<int>(CoverOptions::CoverType::Cache)).toInt());
   cover_options_.cover_filename = static_cast<CoverOptions::CoverFilename>(s.value(CoversSettings::kSaveFilename, static_cast<int>(CoverOptions::CoverFilename::Pattern)).toInt());
-  cover_options_.cover_pattern = s.value(CoversSettings::kSavePattern, u"%albumartist-%album"_s).toString();
-  cover_options_.cover_overwrite = s.value(CoversSettings::kSaveOverwrite, false).toBool();
-  cover_options_.cover_lowercase = s.value(CoversSettings::kSaveLowercase, false).toBool();
-  cover_options_.cover_replace_spaces = s.value(CoversSettings::kSaveReplaceSpaces, false).toBool();
+  cover_options_.cover_pattern = s.value(CoversSettings::kSavePattern, QLatin1String(CoversSettings::kDefaultSavePattern)).toString();
+  cover_options_.cover_overwrite = s.value(CoversSettings::kSaveOverwrite, CoversSettings::kDefaultSaveOverwrite).toBool();
+  cover_options_.cover_lowercase = s.value(CoversSettings::kSaveLowercase, CoversSettings::kDefaultSaveLowercase).toBool();
+  cover_options_.cover_replace_spaces = s.value(CoversSettings::kSaveReplaceSpaces, CoversSettings::kDefaultSaveReplaceSpaces).toBool();
   s.endGroup();
 
   cover_types_ = AlbumCoverLoaderOptions::LoadTypes();
@@ -258,39 +263,55 @@ void AlbumCoverChoiceController::SaveCoverToFileManual(const Song &song, const A
 
   if (save_filename.isEmpty()) return;
 
+  SaveCoverToChosenFile(save_filename, result);
+
+}
+
+bool AlbumCoverChoiceController::SaveCoverToChosenFile(const QString &filename, const AlbumCoverImageResult &result) {
+
+  QString save_filename = filename;
   QFileInfo fileinfo(save_filename);
   if (fileinfo.suffix().isEmpty()) {
     save_filename.append(".jpg"_L1);
     fileinfo.setFile(save_filename);
+    // The file dialog only asked about overwriting the file without the extension.
+    if (fileinfo.exists()) {
+      const QMessageBox::StandardButton button = QMessageBox::question(this, tr("Save album cover"), tr("The file %1 already exists. Do you want to replace it?").arg(fileinfo.fileName()), QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+      if (button != QMessageBox::Yes) return false;
+    }
   }
 
-  if (!QImageWriter::supportedImageFormats().contains(fileinfo.completeSuffix().toUtf8().toLower())) {
-    save_filename = Utilities::PathWithoutFilenameExtension(save_filename) + ".jpg"_L1;
-    fileinfo.setFile(save_filename);
-  }
+  // The image format is chosen by the file extension, JPEG is used when that format can't be written, the file is kept, since the file dialog asked about overwriting it.
+  const QByteArray suffix = fileinfo.suffix().toUtf8().toLower();
+  const QByteArray format = QImageWriter::supportedImageFormats().contains(suffix) ? suffix : QByteArray("jpg");
 
-  if (result.is_jpeg() && fileinfo.completeSuffix().compare("jpg"_L1, Qt::CaseInsensitive) == 0) {
-    QFile file(save_filename);
+  if (result.is_jpeg() && (format == "jpg" || format == "jpeg")) {
+    QSaveFile file(save_filename);
     if (!file.open(QIODevice::WriteOnly)) {
       qLog(Error) << "Failed to open cover file" << save_filename << "for writing:" << file.errorString();
       Q_EMIT Error(tr("Failed to open cover file %1 for writing: %2").arg(save_filename, file.errorString()));
-      file.close();
-      return;
+      return false;
     }
-    if (file.write(result.image_data) <= 0) {
+    // A short write is a failure too, QSaveFile discards the file if it is not committed, so an existing file is not left truncated.
+    if (file.write(result.image_data) != result.image_data.size() || !file.commit()) {
       qLog(Error) << "Failed writing cover to file" << save_filename << file.errorString();
       Q_EMIT Error(tr("Failed writing cover to file %1: %2").arg(save_filename, file.errorString()));
-      file.close();
-      return;
+      return false;
     }
-    file.close();
+    return true;
   }
-  else {
-    if (!result.image.save(save_filename)) {
-      qLog(Error) << "Failed writing cover to file" << save_filename;
-      Q_EMIT Error(tr("Failed writing cover to file %1.").arg(save_filename));
-    }
+
+  QImage image = result.image;
+  if (image.isNull() && !result.image_data.isEmpty()) {
+    image.loadFromData(result.image_data);
   }
+  if (!image.save(save_filename, format.constData())) {
+    qLog(Error) << "Failed writing cover to file" << save_filename;
+    Q_EMIT Error(tr("Failed writing cover to file %1.").arg(save_filename));
+    return false;
+  }
+
+  return true;
 
 }
 
@@ -370,9 +391,11 @@ void AlbumCoverChoiceController::ClearCover(Song *song) {
 
 }
 
-bool AlbumCoverChoiceController::DeleteCover(Song *song, const bool unset) {
+bool AlbumCoverChoiceController::DeleteCover(Song *song, const bool unset, const ConfirmedCoverFiles &confirmed_files) {
 
   if (!song->url().isValid() || !song->url().isLocalFile() || song->effective_albumartist().isEmpty() || song->album().isEmpty()) return false;
+
+  if (!CanDeleteCovers(SongList() << *song, confirmed_files)) return false;
 
   if (song->art_embedded() && song->save_embedded_cover_supported()) {
     SaveCoverEmbeddedToCollectionSongs(*song, AlbumCoverImageResult());
@@ -380,39 +403,19 @@ bool AlbumCoverChoiceController::DeleteCover(Song *song, const bool unset) {
 
   bool success = true;
 
-  if (song->art_automatic().isValid() && song->art_automatic().isLocalFile()) {
-    const QString art_automatic = song->art_automatic().toLocalFile();
-    QFile file(art_automatic);
-    if (file.exists()) {
-      if (file.remove()) {
-        song->clear_art_automatic();
-      }
-      else {
-        success = false;
-        qLog(Error) << "Failed to delete cover file" << art_automatic << file.errorString();
-        Q_EMIT Error(tr("Failed to delete cover file %1: %2").arg(art_automatic, file.errorString()));
-      }
-    }
-    else song->clear_art_automatic();
+  if (DeleteCoverFile(song->source(), song->art_automatic(), confirmed_files)) {
+    song->clear_art_automatic();
   }
-  else song->clear_art_automatic();
+  else {
+    success = false;
+  }
 
-  if (song->art_manual().isValid() && song->art_manual().isLocalFile()) {
-    const QString art_manual = song->art_manual().toLocalFile();
-    QFile file(art_manual);
-    if (file.exists()) {
-      if (file.remove()) {
-        song->clear_art_manual();
-      }
-      else {
-        success = false;
-        qLog(Error) << "Failed to delete cover file" << art_manual << file.errorString();
-        Q_EMIT Error(tr("Failed to delete cover file %1: %2").arg(art_manual, file.errorString()));
-      }
-    }
-    else song->clear_art_manual();
+  if (DeleteCoverFile(song->source(), song->art_manual(), confirmed_files)) {
+    song->clear_art_manual();
   }
-  else song->clear_art_manual();
+  else {
+    success = false;
+  }
 
   if (success) {
     if (unset) UnsetCover(song);
@@ -420,6 +423,125 @@ bool AlbumCoverChoiceController::DeleteCover(Song *song, const bool unset) {
   }
 
   return success;
+
+}
+
+bool AlbumCoverChoiceController::IsInCoverCache(const Song::Source source, const QString &filename) {
+
+  // The canonical path is empty when the cache directory doesn't exist, then every file would be in the cache.
+  const QString cache_dir = QDir(Song::ImageCacheDir(source)).canonicalPath();
+  if (cache_dir.isEmpty()) return false;
+
+  // The canonical path of the directory, so a cache file through a symbolic link to the cache directory is handled as a cache file.
+  // The filename itself is kept, since deleting a symbolic link deletes the link, not the file it links to.
+  const QFileInfo fileinfo(filename);
+  const QString canonical_filename = QDir(fileinfo.path()).canonicalPath() + u'/' + fileinfo.fileName();
+
+#ifdef Q_OS_WIN
+  constexpr Qt::CaseSensitivity case_sensitivity = Qt::CaseInsensitive;
+#else
+  constexpr Qt::CaseSensitivity case_sensitivity = Qt::CaseSensitive;
+#endif
+
+  return canonical_filename.startsWith(cache_dir + u'/', case_sensitivity);
+
+}
+
+QStringList AlbumCoverChoiceController::CoverFilesOutsideCache(const SongList &songs) {
+
+  QStringList filenames;
+  for (const Song &song : songs) {
+    for (const QUrl &url : {song.art_automatic(), song.art_manual()}) {
+      if (!url.isValid() || !url.isLocalFile()) continue;
+      const QString filename = url.toLocalFile();
+      if (!QFile::exists(filename) || filenames.contains(filename) || IsInCoverCache(song.source(), filename)) continue;
+      filenames << filename;
+    }
+  }
+
+  return filenames;
+
+}
+
+bool AlbumCoverChoiceController::CanDeleteCoverFile(const Song::Source source, const QString &filename, const ConfirmedCoverFiles &confirmed_files) {
+
+  // The cache is checked first, since checking the confirmed files reads the file.
+  return IsInCoverCache(source, filename) || confirmed_files.contains(filename);
+
+}
+
+bool AlbumCoverChoiceController::DeleteCoverFile(const Song::Source source, const QUrl &url, const ConfirmedCoverFiles &confirmed_files) {
+
+  if (!url.isValid() || !url.isLocalFile()) return true;
+
+  const QString filename = url.toLocalFile();
+  QFile file(filename);
+  if (!file.exists()) return true;
+
+  // The file can still change after DeleteCover() checked it, then it's kept, and the cover is not cleared.
+  if (!CanDeleteCoverFile(source, filename, confirmed_files)) {
+    qLog(Warning) << "Not deleting cover file" << filename << "which the user did not confirm deleting, or which changed since";
+    return false;
+  }
+
+  if (!file.remove()) {
+    qLog(Error) << "Failed to delete cover file" << filename << file.errorString();
+    Q_EMIT Error(tr("Failed to delete cover file %1: %2").arg(filename, file.errorString()));
+    return false;
+  }
+
+  return true;
+
+}
+
+bool AlbumCoverChoiceController::CanDeleteCovers(const SongList &songs, const ConfirmedCoverFiles &confirmed_files) {
+
+  QList<std::pair<Song, ConfirmedCoverFiles>> songs_confirmed_files;
+  songs_confirmed_files.reserve(songs.count());
+  for (const Song &song : songs) {
+    songs_confirmed_files << std::make_pair(song, confirmed_files);
+  }
+
+  return CanDeleteCovers(songs_confirmed_files);
+
+}
+
+bool AlbumCoverChoiceController::CanDeleteCovers(const QList<std::pair<Song, ConfirmedCoverFiles>> &songs) {
+
+  // A cover file which changed since the user confirmed deleting it is another cover, like a cover saved to the same file while the user was asked.
+  // The hash of the content of each file is only computed once, songs can share a large cover file.
+  QHash<QString, QByteArray> content_hashes;
+  for (const std::pair<Song, ConfirmedCoverFiles> &song_confirmed_files : songs) {
+    const Song &song = song_confirmed_files.first;
+    for (const QUrl &url : {song.art_automatic(), song.art_manual()}) {
+      if (!url.isValid() || !url.isLocalFile()) continue;
+      const QString filename = url.toLocalFile();
+      if (!QFile::exists(filename) || IsInCoverCache(song.source(), filename)) continue;
+      if (!content_hashes.contains(filename)) {
+        content_hashes.insert(filename, ConfirmedCoverFiles::ContentHash(filename));
+      }
+      if (!song_confirmed_files.second.contains(filename, content_hashes.value(filename))) {
+        qLog(Warning) << "Not deleting the cover, the cover file" << filename << "was not confirmed for deleting, or it changed since";
+        Q_EMIT Error(tr("The cover was not deleted, the cover file %1 changed since you confirmed deleting it.").arg(filename));
+        return false;
+      }
+    }
+  }
+
+  return true;
+
+}
+
+std::optional<ConfirmedCoverFiles> AlbumCoverChoiceController::ConfirmDeleteCover(const SongList &songs) {
+
+  const QStringList filenames = CoverFilesOutsideCache(songs);
+  // The files are recorded before asking, so a file changed while the user is asked is not deleted.
+  const ConfirmedCoverFiles confirmed_files(filenames);
+  if (!filenames.isEmpty() && DeleteConfirmationDialog::warning(filenames, this) != QDialogButtonBox::Yes) {
+    return std::nullopt;
+  }
+
+  return confirmed_files;
 
 }
 
@@ -548,18 +670,29 @@ void AlbumCoverChoiceController::AlbumCoverFetched(const quint64 id, const Album
 
 }
 
-void AlbumCoverChoiceController::SaveArtEmbeddedToSong(Song *song, const bool art_embedded) {
+void AlbumCoverChoiceController::SaveArtEmbeddedToSong(Song *song, const bool art_embedded, const QList<QUrl> &urls) {
 
   if (!song->is_valid()) return;
 
   song->set_art_embedded(art_embedded);
-  song->set_art_unset(false);
-
-  if (song->source() == Song::Source::Collection) {
-    collection_backend_->UpdateEmbeddedAlbumArtAsync(song->effective_albumartist(), song->album(), art_embedded);
+  // Removing the embedded cover when the cover is unset should not reset art_unset.
+  if (art_embedded) {
+    song->set_art_unset(false);
   }
 
-  if (*song == current_albumcover_loader_->last_song()) {
+  if (song->source() == Song::Source::Collection) {
+    // With the URLs of the files the cover was saved to, only the songs in those files are updated, instead of all the songs of the album.
+    if (urls.isEmpty()) {
+      collection_backend_->UpdateEmbeddedAlbumArtAsync(song->effective_albumartist(), song->album(), art_embedded);
+    }
+    else {
+      collection_backend_->UpdateEmbeddedAlbumArtByUrlsAsync(urls, art_embedded);
+    }
+  }
+
+  // The embedded cover is only removed when deleting the cover, which already reloads the current cover with the cover cleared or unset.
+  // The song here was copied before that, so reloading it would restore the deleted cover state.
+  if (art_embedded && *song == current_albumcover_loader_->last_song()) {
     current_albumcover_loader_->LoadAlbumCover(*song);
   }
 
@@ -587,9 +720,11 @@ void AlbumCoverChoiceController::SaveArtManualToSong(Song *song, const QUrl &art
     case Song::Source::Unknown:
       break;
     case Song::Source::Subsonic:
+    case Song::Source::Plex:
     case Song::Source::Tidal:
     case Song::Source::Spotify:
     case Song::Source::Qobuz:
+    case Song::Source::Jellyfin:
       StreamingServicePtr service = streaming_services_->ServiceBySource(song->source());
       if (!service) break;
       if (service->artists_collection_backend()) {
@@ -623,9 +758,7 @@ void AlbumCoverChoiceController::ClearAlbumCoverForSong(Song *song) {
     collection_backend_->ClearAlbumArtAsync(song->effective_albumartist(), song->album(), false);
   }
 
-  if (*song == current_albumcover_loader_->last_song()) {
-    current_albumcover_loader_->LoadAlbumCover(*song);
-  }
+  LoadCurrentAlbumCover(*song);
 
 }
 
@@ -642,8 +775,27 @@ void AlbumCoverChoiceController::UnsetAlbumCoverForSong(Song *song) {
     collection_backend_->UnsetAlbumArtAsync(song->effective_albumartist(), song->album());
   }
 
-  if (*song == current_albumcover_loader_->last_song()) {
-    current_albumcover_loader_->LoadAlbumCover(*song);
+  LoadCurrentAlbumCover(*song);
+
+}
+
+void AlbumCoverChoiceController::LoadCurrentAlbumCover(const Song &song) {
+
+  const Song &current_song = current_albumcover_loader_->last_song();
+
+  if (song == current_song) {
+    current_albumcover_loader_->LoadAlbumCover(song);
+    return;
+  }
+
+  // The cover is changed for the whole album in the collection, so also reload it when another song from the album is the current song, like when the cover is changed from the album cover manager.
+  if (song.source() == Song::Source::Collection && current_song.is_valid() && current_song.source() == song.source() && current_song.effective_albumartist() == song.effective_albumartist() && current_song.album() == song.album()) {
+    Song album_song = current_song;
+    album_song.set_art_unset(song.art_unset());
+    album_song.set_art_embedded(song.art_embedded());
+    album_song.set_art_automatic(song.art_automatic());
+    album_song.set_art_manual(song.art_manual());
+    current_albumcover_loader_->LoadAlbumCover(album_song);
   }
 
 }
@@ -682,20 +834,18 @@ QUrl AlbumCoverChoiceController::SaveCoverToFileAutomatic(const Song::Source sou
   }
 
   if (!result.image_data.isEmpty() && result.is_jpeg()) {
-    if (file.open(QIODevice::WriteOnly)) {
-      if (file.write(result.image_data) > 0) {
-        file.close();
+    QSaveFile save_file(filepath);
+    if (save_file.open(QIODevice::WriteOnly)) {
+      // A short write is a failure too, QSaveFile discards the file if it is not committed, so an existing cover is not left truncated.
+      if (save_file.write(result.image_data) == result.image_data.size() && save_file.commit()) {
         return QUrl::fromLocalFile(filepath);
       }
-      else {
-        qLog(Error) << "Failed to write cover to file" << file.fileName() << file.errorString();
-        Q_EMIT Error(tr("Failed to write cover to file %1: %2").arg(file.fileName(), file.errorString()));
-      }
-      file.close();
+      qLog(Error) << "Failed to write cover to file" << filepath << save_file.errorString();
+      Q_EMIT Error(tr("Failed to write cover to file %1: %2").arg(filepath, save_file.errorString()));
     }
     else {
-      qLog(Error) << "Failed to open cover file" << file.fileName() << "for writing:" << file.errorString();
-      Q_EMIT Error(tr("Failed to open cover file %1 for writing: %2").arg(file.fileName(), file.errorString()));
+      qLog(Error) << "Failed to open cover file" << filepath << "for writing:" << save_file.errorString();
+      Q_EMIT Error(tr("Failed to open cover file %1 for writing: %2").arg(filepath, save_file.errorString()));
     }
   }
   else {
@@ -709,6 +859,17 @@ QUrl AlbumCoverChoiceController::SaveCoverToFileAutomatic(const Song::Source sou
 }
 
 void AlbumCoverChoiceController::SaveCoverEmbeddedToCollectionSongs(const Song &song, const AlbumCoverImageResult &result) {
+
+  // Empty cover data removes the embedded cover, so a result with only an image, like an image dropped on the cover, is encoded first, otherwise the existing embedded covers would be removed instead.
+  if (result.image_data.isEmpty() && !result.image.isNull()) {
+    const QByteArray image_data = ImageUtils::SaveImageToJpegData(result.image);
+    if (image_data.isEmpty()) {
+      qLog(Error) << "Could not encode the cover image for" << song.url();
+      return;
+    }
+    SaveCoverEmbeddedToCollectionSongs(song, QString(), image_data, u"image/jpeg"_s);
+    return;
+  }
 
   SaveCoverEmbeddedToCollectionSongs(song, QString(), result.image_data, result.mime_type);
 
@@ -727,8 +888,13 @@ void AlbumCoverChoiceController::SaveCoverEmbeddedToCollectionSongs(const Song &
 
 void AlbumCoverChoiceController::SaveCoverEmbeddedToCollectionSongs(const QString &effective_albumartist, const QString &effective_album, const QString &cover_filename, const QByteArray &image_data, const QString &mime_type) {
 
-  QFuture<SongList> future = QtConcurrent::run(&CollectionBackend::GetAlbumSongs, collection_backend_, effective_albumartist, effective_album, CollectionFilterOptions());
-  QFutureWatcher<SongList> *watcher = new QFutureWatcher<SongList>();
+  QFuture<SongList> future = QtConcurrent::run([collection_backend = collection_backend_, effective_albumartist, effective_album]() {
+    const SongList songs = collection_backend->GetAlbumSongs(effective_albumartist, effective_album);
+    // This is done in a concurrent thread so close the unique DB connection.
+    collection_backend->Close();
+    return songs;
+  });
+  QFutureWatcher<SongList> *watcher = new QFutureWatcher<SongList>(this);
   QObject::connect(watcher, &QFutureWatcher<SongList>::finished, this, [this, watcher, cover_filename, image_data, mime_type]() {
     const SongList collection_songs = watcher->result();
     watcher->deleteLater();
@@ -744,7 +910,7 @@ void AlbumCoverChoiceController::SaveCoverEmbeddedToSong(const Song &song, const
 
   QMutexLocker l(&mutex_cover_save_tasks_);
   cover_save_tasks_.append(song);
-  const bool art_embedded = !image_data.isNull();
+  const bool art_embedded = !cover_filename.isEmpty() || !image_data.isEmpty();
   TagReaderReplyPtr reply = tagreader_client_->SaveCoverAsync(song.url().toLocalFile(), SaveTagCoverData(cover_filename, image_data, mime_type));
   SharedPtr<QMetaObject::Connection> connection = make_shared<QMetaObject::Connection>();
   *connection = QObject::connect(&*reply, &TagReaderReply::Finished, this, [this, reply, song, art_embedded, connection]() {
@@ -756,12 +922,9 @@ void AlbumCoverChoiceController::SaveCoverEmbeddedToSong(const Song &song, const
 
 bool AlbumCoverChoiceController::IsKnownImageExtension(const QString &suffix) {
 
-  if (!sImageExtensions) {
-    sImageExtensions = new QSet<QString>();
-    (*sImageExtensions) << u"png"_s << u"jpg"_s << u"jpeg"_s << u"bmp"_s << u"gif"_s << u"xpm"_s << u"pbm"_s << u"pgm"_s << u"ppm"_s << u"xbm"_s;
-  }
+  static const QSet<QString> extensions = {u"png"_s, u"jpg"_s, u"jpeg"_s, u"bmp"_s, u"gif"_s, u"xpm"_s, u"pbm"_s, u"pgm"_s, u"ppm"_s, u"xbm"_s};
 
-  return sImageExtensions->contains(suffix);
+  return extensions.contains(suffix);
 
 }
 
@@ -829,14 +992,29 @@ QUrl AlbumCoverChoiceController::SaveCoverAutomatic(Song *song, const AlbumCover
 
 void AlbumCoverChoiceController::SaveEmbeddedCoverFinished(TagReaderReplyPtr reply, Song song, const bool art_embedded) {
 
-  if (!cover_save_tasks_.contains(song)) return;
-  cover_save_tasks_.removeAll(song);
-
-  if (reply->success()) {
-    SaveArtEmbeddedToSong(&song, art_embedded);
+  std::optional<bool> last_art_embedded;
+  {
+    QMutexLocker l(&mutex_cover_save_tasks_);
+    // Only remove this save, saves to the same song can overlap, like when removing a cover right after setting it.
+    if (!cover_save_tasks_.removeOne(song)) return;
+    // The covers are saved in order, so the last successful save decides whether the song has an embedded cover, it is applied when the last pending save to the song finished, also when that save failed.
+    if (reply->success()) {
+      cover_save_results_.insert(song, art_embedded);
+    }
+    if (!cover_save_tasks_.contains(song) && cover_save_results_.contains(song)) {
+      last_art_embedded = cover_save_results_.take(song);
+    }
   }
-  else {
+
+  if (!reply->success()) {
     Q_EMIT Error(tr("Could not save cover to file %1.").arg(song.url().toLocalFile()));
   }
+
+  // Only the songs in the file of this song are updated, the cover is saved to each file of the album separately, and an album without an album artist also matches the compilations with the same album name.
+  if (last_art_embedded.has_value()) {
+    SaveArtEmbeddedToSong(&song, last_art_embedded.value(), QList<QUrl>() << song.url());
+  }
+
+  Q_EMIT EmbeddedCoverSaved(song, reply->success());
 
 }

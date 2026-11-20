@@ -2,6 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -57,6 +58,10 @@ class XSPFParser : public XMLParser {
 
  private:
   Song ParseTrack(QXmlStreamReader *reader, const QDir &dir, const bool collection_lookup) const;
+
+  // Locations are URIs, a URL with a scheme, or a relative path which is percent encoded.
+  static QString EncodeLocation(const QUrl &url, const QDir &dir, const PlaylistSettings::PathType path_type);
+  static QString DecodeLocation(const QString &location, const QDir &dir);
 };
 
 #endif

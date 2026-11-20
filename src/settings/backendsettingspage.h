@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2013-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2013-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -29,16 +29,20 @@
 #include "includes/shared_ptr.h"
 #include "settingspage.h"
 
+class QComboBox;
+class EngineDevice;
 class SettingsDialog;
 class Ui_BackendSettingsPage;
 class Player;
-class DeviceFinders;
+class AudioDeviceListers;
 
 class BackendSettingsPage : public SettingsPage {
   Q_OBJECT
 
+  friend class BackendSettingsPageTest;
+
  public:
-  explicit BackendSettingsPage(SettingsDialog *dialog, const SharedPtr<Player> player, const SharedPtr<DeviceFinders> device_finders, QWidget *parent = nullptr);
+  explicit BackendSettingsPage(SettingsDialog *dialog, const SharedPtr<Player> player, const SharedPtr<AudioDeviceListers> audio_device_listers, QWidget *parent = nullptr);
   ~BackendSettingsPage() override;
 
   void Load() override;
@@ -72,11 +76,15 @@ class BackendSettingsPage : public SettingsPage {
   void SwitchALSADevices(const ALSAPluginType alsa_plugin_type);
 #endif
   void SelectDevice(const QString &device_new);
+  QVariant CurrentDevice() const;
+  static void AddDevice(QComboBox *combobox, const EngineDevice &device);
+  // Returns the index of the item for the device, which is one of the values of the device of the item, or -1.
+  static int FindDevice(const QComboBox *combobox, const QVariant &device, const bool visible_only);
 
  private:
   Ui_BackendSettingsPage *ui_;
   const SharedPtr<Player> player_;
-  const SharedPtr<DeviceFinders> device_finders_;
+  const SharedPtr<AudioDeviceListers> audio_device_listers_;
 
   bool configloaded_;
 

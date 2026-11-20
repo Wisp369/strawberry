@@ -30,8 +30,8 @@ StreamPlaylistItem::StreamPlaylistItem(const Song::Source source, const QUuid &u
     : PlaylistItem(source, uuid),
       source_(source) {}
 
-StreamPlaylistItem::StreamPlaylistItem(const Song &song)
-    : PlaylistItem(song.source()),
+StreamPlaylistItem::StreamPlaylistItem(const Song &song, const bool signal)
+    : PlaylistItem(song.source(), QUuid(), signal),
       source_(song.source()),
       song_(song) {
   InitMetadata();
@@ -54,7 +54,7 @@ bool StreamPlaylistItem::InitFromQuery(const SqlRow &query) {
 
 }
 
-QVariant StreamPlaylistItem::DatabaseValue(const DatabaseColumn column) const {
+QVariant StreamPlaylistItem::DatabaseValue(DatabaseColumn column) const {
   return PlaylistItem::DatabaseValue(column);
 }
 

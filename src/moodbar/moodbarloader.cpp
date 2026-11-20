@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2012, David Sansome <me@davidsansome.com>
- * Copyright 2019-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -31,6 +31,7 @@
 #include <QIODevice>
 #include <QDir>
 #include <QFile>
+#include <QSaveFile>
 #include <QFileInfo>
 #include <QAbstractNetworkCache>
 #include <QNetworkDiskCache>
@@ -75,15 +76,33 @@ MoodbarLoader::MoodbarLoader(QObject *parent)
 }
 
 MoodbarLoader::~MoodbarLoader() {
+
+  // Stop queuing new work, then tear down any in-flight pipeline on the worker thread (where its GStreamer objects live) before stopping that thread.
+  // quit() alone only ends the event loop and does not interrupt a running decode, and releasing the pipeline shared pointers here (on the GUI thread) would run the GStreamer teardown on the wrong thread.
+  // A BlockingQueued call to Shutdown() drains each decode on its own thread; the worker event loop is free between Start() returning and Finish() being posted, so this does not deadlock.
+  queued_requests_.clear();
+  if (thread_->isRunning()) {
+    const QList<MoodbarPipelinePtr> pipelines = requests_.values();
+    for (const MoodbarPipelinePtr &pipeline : pipelines) {
+      QMetaObject::invokeMethod(&*pipeline, "Shutdown", Qt::BlockingQueuedConnection);
+    }
+  }
+
   thread_->quit();
-  thread_->wait(1000);
+  thread_->wait();
+
+  // The thread is stopped; the pipelines are torn down.
+  // Drop the remaining references now that no events can target them.
+  requests_.clear();
+  active_requests_.clear();
+
 }
 
 void MoodbarLoader::ReloadSettings() {
 
   Settings s;
   s.beginGroup(MoodbarSettings::kSettingsGroup);
-  save_ = s.value(MoodbarSettings::kSave, false).toBool();
+  save_ = s.value(MoodbarSettings::kSave, MoodbarSettings::kDefaultSave).toBool();
   s.endGroup();
 
   MaybeTakeNextRequest();
@@ -157,7 +176,16 @@ MoodbarLoader::LoadResult MoodbarLoader::Load(const QUrl &url, const bool has_cu
   if (!thread_->isRunning()) thread_->start(QThread::IdlePriority);
 
   // There was no existing file, analyze the audio file and create one.
-  MoodbarPipelinePtr pipeline = MoodbarPipelinePtr(new MoodbarPipeline(url));
+  // The pipeline lives in the worker thread, but the last reference is usually released in the GUI thread, so delete it in its own thread, unless that thread is stopped already.
+  MoodbarPipelinePtr pipeline = MoodbarPipelinePtr(new MoodbarPipeline(url), [](MoodbarPipeline *pipeline_to_delete) {
+    QThread *pipeline_thread = pipeline_to_delete->thread();
+    if (pipeline_thread && pipeline_thread != QThread::currentThread() && pipeline_thread->isRunning()) {
+      pipeline_to_delete->deleteLater();
+    }
+    else {
+      delete pipeline_to_delete;
+    }
+  });
   pipeline->moveToThread(thread_);
   SharedPtr<QMetaObject::Connection> connection = make_shared<QMetaObject::Connection>();
   *connection = QObject::connect(&*pipeline, &MoodbarPipeline::Finished, this, [this, connection, pipeline, url]() {
@@ -171,6 +199,63 @@ MoodbarLoader::LoadResult MoodbarLoader::Load(const QUrl &url, const bool has_cu
   MaybeTakeNextRequest();
 
   return LoadResult(LoadStatus::WillLoadAsync, pipeline);
+
+}
+
+bool MoodbarLoader::SaveToCache(QAbstractNetworkCache *cache, const QString &filename, const QByteArray &data) {
+
+  if (data.isEmpty()) return false;
+
+  QNetworkCacheMetaData disk_cache_metadata;
+  disk_cache_metadata.setSaveToDisk(true);
+  disk_cache_metadata.setUrl(CacheUrlEntry(filename));
+  // Qt 6 now ignores any entry without headers, so add a fake header.
+  disk_cache_metadata.setRawHeaders(QNetworkCacheMetaData::RawHeaderList() << qMakePair(QByteArray("moodbar"), QByteArray("moodbar")));
+
+  QIODevice *device_cache_file = cache->prepare(disk_cache_metadata);
+  if (!device_cache_file) return false;
+
+  if (device_cache_file->write(data) != data.size()) {
+    // The saving is kept by the cache until it's inserted or removed, and the data is incomplete.
+    qLog(Error) << "Error writing moodbar data for" << filename << "to the cache" << device_cache_file->errorString();
+    cache->remove(disk_cache_metadata.url());
+    return false;
+  }
+
+  cache->insert(device_cache_file);
+
+  return true;
+
+}
+
+bool MoodbarLoader::SaveMoodFile(const QString &mood_filename, const QByteArray &data) {
+
+  // The mood file is written to a temporary file which replaces it when all the data is written, so a mood file which is partially written is never loaded.
+  QSaveFile mood_file(mood_filename);
+  if (!mood_file.open(QIODevice::WriteOnly)) {
+    qLog(Error) << "Error opening mood file" << mood_filename << "for writing:" << mood_file.errorString();
+    return false;
+  }
+
+  // The data is flushed before committing, before Qt 6.10 commit() ignored errors when flushing the buffered data, and replaced the mood file with the partially written data.
+  // The temporary file is removed when it's not committed.
+  if (mood_file.write(data) != data.size() || !mood_file.flush()) {
+    qLog(Error) << "Error writing to mood file" << mood_filename << mood_file.errorString();
+    return false;
+  }
+
+  if (!mood_file.commit()) {
+    qLog(Error) << "Error saving mood file" << mood_filename << mood_file.errorString();
+    return false;
+  }
+
+#ifdef Q_OS_WIN32
+  if (!SetFileAttributes(reinterpret_cast<LPCTSTR>(mood_filename.utf16()), FILE_ATTRIBUTE_HIDDEN)) {
+    qLog(Warning) << "Error setting hidden attribute for file" << mood_filename;
+  }
+#endif
+
+  return true;
 
 }
 
@@ -202,40 +287,11 @@ void MoodbarLoader::RequestFinished(MoodbarPipelinePtr pipeline, const QUrl &url
 
     qLog(Info) << "Moodbar data generated successfully for" << filename;
 
-    // Save the data in the cache
-    QNetworkCacheMetaData disk_cache_metadata;
-    disk_cache_metadata.setSaveToDisk(true);
-    disk_cache_metadata.setUrl(CacheUrlEntry(filename));
-    // Qt 6 now ignores any entry without headers, so add a fake header.
-    disk_cache_metadata.setRawHeaders(QNetworkCacheMetaData::RawHeaderList() << qMakePair(QByteArray("moodbar"), QByteArray("moodbar")));
-
-    QIODevice *device_cache_file = cache_->prepare(disk_cache_metadata);
-    if (device_cache_file) {
-      const qint64 data_written = device_cache_file->write(pipeline->data());
-      if (data_written > 0) {
-        cache_->insert(device_cache_file);
-      }
-    }
+    SaveToCache(cache_, filename, pipeline->data());
 
     // Save the data alongside the original as well if we're configured to.
     if (save_) {
-      QStringList mood_filenames = MoodFilenames(url.toLocalFile());
-      const QString mood_filename(mood_filenames[0]);
-      QFile mood_file(mood_filename);
-      if (mood_file.open(QIODevice::WriteOnly)) {
-        if (mood_file.write(pipeline->data()) <= 0) {
-          qLog(Error) << "Error writing to mood file" << mood_filename << mood_file.errorString();
-        }
-        mood_file.close();
-#ifdef Q_OS_WIN32
-        if (!SetFileAttributes(reinterpret_cast<LPCTSTR>(mood_filename.utf16()), FILE_ATTRIBUTE_HIDDEN)) {
-          qLog(Warning) << "Error setting hidden attribute for file" << mood_filename;
-        }
-#endif
-      }
-      else {
-        qLog(Error) << "Error opening mood file" << mood_filename << "for writing:" << mood_file.errorString();
-      }
+      SaveMoodFile(MoodFilenames(filename).constFirst(), pipeline->data());
     }
   }
 

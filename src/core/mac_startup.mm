@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -26,6 +26,8 @@
 #import <AppKit/NSNibDeclarations.h>
 #import <AppKit/NSViewController.h>
 
+#import <Foundation/NSAppleEventDescriptor.h>
+#import <Foundation/NSAppleEventManager.h>
 #import <Foundation/NSBundle.h>
 #import <Foundation/NSError.h>
 #import <Foundation/NSFileManager.h>
@@ -35,13 +37,15 @@
 #import <Foundation/NSTimer.h>
 #import <Foundation/NSURL.h>
 
+#import <CoreServices/CoreServices.h>
+
 #import <IOKit/hidsystem/ev_keymap.h>
 
 #import <Kernel/AvailabilityMacros.h>
 
 #import <QuartzCore/CALayer.h>
 
-//#import <SPMediaKeyTap.h>
+#import <UserNotifications/UserNotifications.h>
 
 #include "config.h"
 
@@ -51,6 +55,8 @@
 #include <QDir>
 #include <QEvent>
 #include <QFile>
+#include <QMetaObject>
+#include <QThread>
 
 #include "includes/mac_delegate.h"
 #include "includes/scoped_cftyperef.h"
@@ -61,6 +67,23 @@
 #include "globalshortcuts/globalshortcutsmanager.h"
 #include "globalshortcuts/globalshortcutsbackend-macos.h"
 
+namespace {
+
+// Set while macOS waits for the reply to the request to terminate for logging out, restarting or shutting down.
+bool terminate_reply_pending = false;
+
+// The quit Apple event has a quit reason when it is sent for logging out, restarting or shutting down, but not when quitting from the Dock.
+bool SessionEnding() {
+
+  NSAppleEventDescriptor *event = [[NSAppleEventManager sharedAppleEventManager] currentAppleEvent];
+  if (!event || [event eventClass] != kCoreEventClass || [event eventID] != kAEQuitApplication) return false;
+
+  return [event attributeDescriptorForKeyword:kAEQuitReason] != nil;
+
+}
+
+}  // namespace
+
 QDebug operator<<(QDebug dbg, NSObject *object) {
 
   const QString ns_format = QString::fromUtf8([[NSString stringWithFormat:@"%@", object] UTF8String]);
@@ -68,9 +91,6 @@ QDebug operator<<(QDebug dbg, NSObject *object) {
   return dbg.space();
 
 }
-
-// Capture global media keys on Mac (Cocoa only!)
-// See: http://www.rogueamoeba.com/utm/2007/09/29/apple-keyboard-media-key-event-handling/
 
 @interface MacApplication : NSApplication {
 
@@ -145,18 +165,14 @@ QDebug operator<<(QDebug dbg, NSObject *object) {
 
   [[NSAppleEventManager sharedAppleEventManager] setEventHandler:self andSelector:@selector(handleURLEvent:withReplyEvent:) forEventClass:kInternetEventClass andEventID:kAEGetURL];
 
-  // key_tap_ = [[SPMediaKeyTap alloc] initWithDelegate:self];
-  // if ([SPMediaKeyTap usesGlobalMediaKeyTap]) {
-  //   if ([key_tap_ startWatchingMediaKeys]) {
-  //       qLog(Debug) << "Media key monitoring started";
-  //   }
-  //   else {
-  //       qLog(Warning) << "Failed to start media key monitoring";
-  //   }
-  // }
-  // else {
-  //   qLog(Warning) << "Media key monitoring disabled";
-  // }
+  // Requesting authorization before the app has finished launching (e.g. from SetApplicationHandler:, which runs before QApplication::exec() starts the run loop) is rejected outright by the notification daemon, regardless of code signing.
+  UNUserNotificationCenter *notification_center = [UNUserNotificationCenter currentNotificationCenter];
+  notification_center.delegate = self;
+  [notification_center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound) completionHandler:^(BOOL granted, NSError *error) {
+    if (!granted) {
+      qLog(Warning) << "Notification authorization was not granted:" << (error ? QString::fromNSString(error.localizedDescription) : QStringLiteral("Unknown error"));
+    }
+  }];
 
 }
 
@@ -192,18 +208,14 @@ QDebug operator<<(QDebug dbg, NSObject *object) {
 
 }
 
-// - (void) mediaKeyTap: (SPMediaKeyTap*)keyTap receivedMediaKeyEvent:(NSEvent*)event {
-//   #pragma unused(keyTap)
-//   [self handleMediaEvent:event];
-// }
-
 - (BOOL) handleMediaEvent:(NSEvent*)event {
   // if it is not a media key event, then ignore
   if ([event type] == NSEventTypeSystemDefined && [event subtype] == 8) {
     int keyCode = (([event data1] & 0xFFFF0000) >> 16);
     int keyFlags = ([event data1] & 0x0000FFFF);
     int keyIsReleased = (((keyFlags & 0xFF00) >> 8)) == 0xB;
-    if (keyIsReleased) {
+    // The handler is only set while the global shortcuts are registered.
+    if (keyIsReleased && shortcut_handler_) {
       shortcut_handler_->MacMediaKeyPressed(keyCode);
       return YES;
     }
@@ -213,15 +225,53 @@ QDebug operator<<(QDebug dbg, NSObject *object) {
 }
 
 - (NSApplicationTerminateReply) applicationShouldTerminate:(NSApplication*) sender {
+
   Q_UNUSED(sender);
-  return NSTerminateNow;
+
+  // Without a running event loop, for example before the event loop has started or after it has exited, there is nothing to shut down through it.
+  if (!application_handler_ || QThread::currentThread()->loopLevel() == 0) {
+    return NSTerminateNow;
+  }
+
+  // Terminating now makes AppKit call exit() while the subsystems are still running, so the last playlist changes and the deferred tag writes are lost.
+  // Instead shut down like the quit action does.
+  PlatformInterface *application_handler = application_handler_;
+  QMetaObject::invokeMethod(qApp, [application_handler]() { application_handler->Exit(); }, Qt::QueuedConnection);
+
+  // Cancelling when logging out, restarting or shutting down would also cancel the logout, restart or shutdown.
+  // Instead the request is kept pending until the shutdown has finished, and the application is then terminated by ReplyToApplicationShouldTerminate().
+  // AppKit runs the run loop in the modal panel mode while waiting, Qt's event sources are also in that mode, so the shutdown runs meanwhile.
+  if (SessionEnding()) {
+    terminate_reply_pending = true;
+    return NSTerminateLater;
+  }
+
+  // Otherwise, like with Qt's own application delegate, cancel and quit the event loop when the shutdown has finished, so the application exits through main().
+  return NSTerminateCancel;
+
 }
 
-- (BOOL) userNotificationCenter: (id)center shouldPresentNotification: (id)notification {
+- (void) userNotificationCenter: (UNUserNotificationCenter*)center
+    willPresentNotification: (UNNotification*)notification
+    withCompletionHandler: (void (^)(UNNotificationPresentationOptions options))completionHandler {
+
   Q_UNUSED(center);
   Q_UNUSED(notification);
+
   // Always show notifications, even if Strawberry is in the foreground.
-  return YES;
+#if defined(MAC_OS_VERSION_11_0) && (MAC_OS_X_VERSION_MIN_REQUIRED >= MAC_OS_VERSION_11_0)
+  completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList);
+#else
+  // UNNotificationPresentationOptionBanner and UNNotificationPresentationOptionList require macOS 11.
+  // Older versions use UNNotificationPresentationOptionAlert instead, which is deprecated since macOS 11.
+  if (@available(macOS 11.0, *)) {
+    completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList);
+  }
+  else {
+    completionHandler(UNNotificationPresentationOptionAlert);
+  }
+#endif
+
 }
 
 @end
@@ -257,16 +307,6 @@ QDebug operator<<(QDebug dbg, NSObject *object) {
   [delegate_ setShortcutHandler:shortcut_handler_];
   [self setDelegate:delegate_];
 
-  // FIXME
-#ifdef __GNUC__
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-#endif
-  [[NSUserNotificationCenter defaultUserNotificationCenter]setDelegate:delegate_];
-#ifdef __GNUC__
-#pragma GCC diagnostic pop
-#endif
-
 }
 
 - (void)sendEvent:(NSEvent*)event {
@@ -294,6 +334,17 @@ void SetShortcutHandler(GlobalShortcutsBackendMacOS *handler) {
 
 void SetApplicationHandler(PlatformInterface *handler) {
   [NSApp SetApplicationHandler:handler];
+}
+
+bool ReplyToApplicationShouldTerminate() {
+
+  if (!terminate_reply_pending) return false;
+
+  terminate_reply_pending = false;
+  [NSApp replyToApplicationShouldTerminate:YES];
+
+  return true;
+
 }
 
 static int MapFunctionKey(int keycode) {
@@ -376,11 +427,15 @@ QKeySequence KeySequenceFromNSEvent(NSEvent *event) {
     if (c >= 0x20 && c <= 0x7e) {  // ASCII from space to ~
       key = c;
     }
-    else {
-      key = MapFunctionKey([event keyCode]);
+    else if ([str length] > 0) {
+      // Function keys, like F1 to F35, the arrow keys, Home and End, are sent as characters from the Unicode private use area, like NSF1FunctionKey, not as their virtual key code.
+      key = MapFunctionKey([str characterAtIndex:0]);
       if (key == 0) {
         return QKeySequence();
       }
+    }
+    else {
+      return QKeySequence();
     }
   }
 

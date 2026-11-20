@@ -322,7 +322,8 @@ static void gst_strawberry_fastspectrum_input_data_mixed_int24_max(const guint8 
       value |= 0xff000000;
     }
 
-    out[op] = value / max_value;
+    // The value is sign extended above, so it has to be divided as a signed value, otherwise negative samples become large positive values.
+    out[op] = static_cast<gint32>(value) / max_value;
     op = (op + 1) % nfft;
     _in += 3;
   }
@@ -405,14 +406,17 @@ static GstFlowReturn gst_strawberry_fastspectrum_transform_ip(GstBaseTransform *
   const guint rate = static_cast<guint>(GST_AUDIO_FILTER_RATE(fastspectrum));
   const guint bps = static_cast<guint>(GST_AUDIO_FILTER_BPS(fastspectrum));
   const guint64 bpf = static_cast<guint64>(GST_AUDIO_FILTER_BPF(fastspectrum));
-  const double max_value = static_cast<double>((1UL << ((bps << 3) - 1)) - 1);
+  const double max_value = static_cast<double>((static_cast<guint64>(1) << ((bps << 3) - 1)) - 1);
   const guint bands = fastspectrum->bands;
   const guint nfft = 2 * bands - 2;
 
   g_mutex_lock(&fastspectrum->lock);
 
   GstMapInfo map;
-  gst_buffer_map(buffer, &map, GST_MAP_READ);
+  if (!gst_buffer_map(buffer, &map, GST_MAP_READ)) {
+    g_mutex_unlock(&fastspectrum->lock);
+    return GST_FLOW_ERROR;
+  }
   const guint8 *data = map.data;
   gsize size = map.size;
 

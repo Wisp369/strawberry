@@ -2,6 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -26,6 +27,8 @@
 #include <QtGlobal>
 #include <QObject>
 #include <QByteArray>
+#include <QSet>
+#include <QHash>
 #include <QString>
 #include <QStringList>
 #include <QDir>
@@ -56,6 +59,8 @@ class M3UParser : public ParserBase {
   LoadResult Load(QIODevice *device, const QString &playlist_path = QLatin1String(""), const QDir &dir = QDir(), const bool collection_lookup = true) const override;
   void Save(const QString &playlist_name, const SongList &songs, QIODevice *device, const QDir &dir = QDir(), const PlaylistSettings::PathType path_type = PlaylistSettings::PathType::Automatic) const override;
 
+  static constexpr int kMaxNestingDepth = 5;
+
  private:
   enum class M3UType {
     STANDARD = 0,
@@ -64,13 +69,34 @@ class M3UParser : public ParserBase {
   };
 
   struct Metadata {
-    Metadata() : length(-1) {}
+    Metadata() : length(-1), track(0) {}
     QString artist;
     QString title;
     qint64 length;
+    int track;
   };
 
   static bool ParseMetadata(const QString &line, Metadata *metadata);
+  // The track info of #EXTINF, which ParseMetadata() reads back as the same artist and title.
+  static QString ExtInfTrackInfo(const QString &artist, const QString &title);
+
+  // Returns the percent decoded location if the location was saved percent encoded, because the playlist's encoding can't represent it.
+  // A file name can contain a percent sign as well, so it's only decoded when the file is found that way, and not without decoding.
+  static QString DecodeLocation(const QString &location, const QDir &dir);
+
+  // Returns true when a playlist entry is a local (non-URL) reference to another .m3u/.m3u8 file, which must be expanded rather than loaded as a track.
+  // Remote or stream URLs (those carrying a URL scheme, such as an HLS http .m3u8) are left for LoadSong to turn into a stream, matching its own URL-scheme detection.
+  static bool IsNestedPlaylistReference(const QString &line);
+
+  // Parses playlist data read from device, appending resolved tracks to ret.
+  // Local nested .m3u/.m3u8 references are expanded via LoadNested while every other entry loads as a track.
+  // Shared by the top-level Load and each nested descent so entry detection lives in one place.
+  void ParsePlaylistData(QIODevice *device, const QDir &dir, QSet<QString> &ancestors, QHash<QString, SongList> &expanded, int depth, bool collection_lookup, SongList &ret) const;
+
+  // Expands a single nested .m3u/.m3u8 reference into ret.
+  // ancestors holds the canonical paths currently on the recursion path and detects true cycles, while expanded memoizes each file's parsed tracks keyed by remaining depth budget so a repeated or diamond reference is not parsed again.
+  // Recursion depth is bounded by kMaxNestingDepth.
+  void LoadNested(const QString &filename, const QDir &dir, QSet<QString> &ancestors, QHash<QString, SongList> &expanded, int depth, bool collection_lookup, SongList &ret) const;
 };
 
 #endif  // M3UPARSER_H

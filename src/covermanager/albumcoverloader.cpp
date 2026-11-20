@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2019-2024, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -19,14 +19,16 @@
 
 #include <memory>
 #include <chrono>
+#include <utility>
 
 #include <QtGlobal>
 #include <QObject>
 #include <QThread>
 #include <QMutex>
 #include <QSet>
+#include <QList>
+#include <QHash>
 #include <QQueue>
-#include <QVariant>
 #include <QByteArray>
 #include <QString>
 #include <QUrl>
@@ -84,6 +86,16 @@ void AlbumCoverLoader::ExitAsync() {
 void AlbumCoverLoader::Exit() {
 
   Q_ASSERT(QThread::currentThread() == thread());
+
+  // Don't keep loading remote covers after exiting, the replies are aborted, they're finished then.
+  const QList<QNetworkReply*> replies = replies_.keys();
+  replies_.clear();
+  for (QNetworkReply *reply : replies) {
+    QObject::disconnect(reply, nullptr, this, nullptr);
+    reply->abort();
+    reply->deleteLater();
+  }
+
   moveToThread(original_thread_);
   Q_EMIT ExitFinished();
 
@@ -91,28 +103,43 @@ void AlbumCoverLoader::Exit() {
 
 void AlbumCoverLoader::CancelTask(const quint64 id) {
 
-  QMutexLocker l(&mutex_load_image_async_);
-  for (QQueue<TaskPtr>::iterator it = tasks_.begin(); it != tasks_.end(); ++it) {
-    TaskPtr task = *it;
-    if (task->id == id) {
-      tasks_.erase(it);
-      break;
-    }
-  }
+  CancelTasks(QSet<quint64>() << id);
 
 }
 
 void AlbumCoverLoader::CancelTasks(const QSet<quint64> &ids) {
 
-  QMutexLocker l(&mutex_load_image_async_);
-  for (QQueue<TaskPtr>::iterator it = tasks_.begin(); it != tasks_.end();) {
-    TaskPtr task = *it;
-    if (ids.contains(task->id)) {
-      it = tasks_.erase(it);
+  {
+    QMutexLocker l(&mutex_load_image_async_);
+    for (QQueue<TaskPtr>::iterator it = tasks_.begin(); it != tasks_.end();) {
+      TaskPtr task = *it;
+      if (ids.contains(task->id)) {
+        it = tasks_.erase(it);
+      }
+      else {
+        ++it;
+      }
     }
-    else {
-      ++it;
+  }
+
+  // The tasks loading a remote cover are not in the queue anymore, the replies belong to the thread of the loader.
+  QMetaObject::invokeMethod(this, [this, ids]() { AbortRemoteImages(ids); }, Qt::AutoConnection);
+
+}
+
+void AlbumCoverLoader::AbortRemoteImages(const QSet<quint64> &ids) {
+
+  QList<QNetworkReply*> replies;
+  for (QHash<QNetworkReply*, TaskPtr>::const_iterator it = replies_.constBegin(); it != replies_.constEnd(); ++it) {
+    if (ids.contains(it.value()->id)) {
+      it.value()->cancelled = true;
+      replies << it.key();
     }
+  }
+
+  // Aborting finishes the reply, which removes it from the replies, the cancelled task is not finished then.
+  for (QNetworkReply *reply : std::as_const(replies)) {
+    reply->abort();
   }
 
 }
@@ -195,7 +222,7 @@ void AlbumCoverLoader::ProcessTasks() {
   TaskPtr task;
   {
     QMutexLocker l(&mutex_load_image_async_);
-    if (tasks_.isEmpty()) {
+    if (tasks_.isEmpty() || stop_requested_) {
       if (timer_process_tasks_->isActive()) {
         timer_process_tasks_->stop();
       }
@@ -219,6 +246,8 @@ void AlbumCoverLoader::ProcessTask(TaskPtr task) {
   }
 
   while (!task->success && !task->options.types.isEmpty()) {
+    // Exiting while the task was processed, don't start loading another image, which can be a remote URL.
+    if (stop_requested_) return;
     const AlbumCoverLoaderOptions::Type type = task->options.types.takeFirst();
     const LoadImageResult result = LoadImage(task, type);
     if (result.status == LoadImageResult::Status::Async) {
@@ -230,7 +259,10 @@ void AlbumCoverLoader::ProcessTask(TaskPtr task) {
       task->result_type = result.type;
       break;
     }
+    ClearImage(task);
   }
+
+  if (stop_requested_) return;
 
   if (!task->success && !task->options.default_cover.isEmpty()) {
     LoadLocalFileImage(task, AlbumCoverLoaderResult::Type::None, task->options.default_cover);
@@ -243,9 +275,11 @@ void AlbumCoverLoader::ProcessTask(TaskPtr task) {
 void AlbumCoverLoader::FinishTask(TaskPtr task, const AlbumCoverLoaderResult::Type result_type) {
 
   QImage image_scaled;
-  if (!task->album_cover.image_data.isEmpty() && !task->album_cover.image.isNull()) {
+  if (!task->album_cover.image.isNull()) {
     task->result_type = result_type;
-    task->album_cover.mime_type = Utilities::MimeTypeFromData(task->album_cover.image_data);
+    if (!task->album_cover.image_data.isEmpty()) {
+      task->album_cover.mime_type = Utilities::MimeTypeFromData(task->album_cover.image_data);
+    }
     if (task->scaled_image()) {
       image_scaled = ImageUtils::ScaleImage(task->album_cover.image, task->options.desired_scaled_size, task->options.device_pixel_ratio, task->pad_scaled_image());
     }
@@ -257,7 +291,18 @@ void AlbumCoverLoader::FinishTask(TaskPtr task, const AlbumCoverLoaderResult::Ty
     }
   }
 
+  // Exiting while the image was loaded, the receivers can be deleted already.
+  if (stop_requested_) return;
+
   Q_EMIT AlbumCoverLoaded(task->id, AlbumCoverLoaderResult(task->success, task->result_type, task->album_cover, image_scaled, task->art_manual_updated, task->art_automatic_updated));
+
+}
+
+// Don't keep the data of a cover that failed to load, it would be taken as an already loaded cover and the remaining types and the default cover would be skipped.
+void AlbumCoverLoader::ClearImage(TaskPtr task) {
+
+  task->album_cover.image_data = QByteArray();
+  task->album_cover.image = QImage();
 
 }
 
@@ -399,7 +444,9 @@ AlbumCoverLoader::LoadImageResult AlbumCoverLoader::LoadRemoteUrlImage(TaskPtr t
 
   QNetworkRequest network_request(cover_url);
   network_request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+  network_request.setMaximumRedirectsAllowed(kMaxRedirects);
   QNetworkReply *reply = network_->get(network_request);
+  replies_.insert(reply, task);
   QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, task, result_type, cover_url]() { LoadRemoteImageFinished(reply, task, result_type, cover_url); });
 
   return LoadImageResult(result_type, LoadImageResult::Status::Async);
@@ -408,23 +455,12 @@ AlbumCoverLoader::LoadImageResult AlbumCoverLoader::LoadRemoteUrlImage(TaskPtr t
 
 void AlbumCoverLoader::LoadRemoteImageFinished(QNetworkReply *reply, TaskPtr task, const AlbumCoverLoaderResult::Type result_type, const QUrl &cover_url) {
 
+  replies_.remove(reply);
   reply->deleteLater();
 
-  QVariant redirect = reply->attribute(QNetworkRequest::RedirectionTargetAttribute);
-  if (redirect.isValid() && redirect.metaType().id() == QMetaType::QUrl) {
-    if (task->redirects++ >= kMaxRedirects) {
-      ProcessTask(task);
-      return;
-    }
-    const QUrl redirect_url = redirect.toUrl();
-    qLog(Debug) << "Loading remote cover from redirected URL" << redirect_url;
-    QNetworkRequest network_request = reply->request();
-    network_request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    network_request.setUrl(redirect_url);
-    QNetworkReply *redirected_reply = network_->get(network_request);
-    QObject::connect(redirected_reply, &QNetworkReply::finished, this, [this, reply, task, result_type, redirect_url]() { LoadRemoteImageFinished(reply, task, result_type, redirect_url); });
-    return;
-  }
+  // Exiting, the receivers can be deleted already, so don't finish the task.
+  // A cancelled task is not finished either, nor are the other cover types loaded.
+  if (stop_requested_ || task->cancelled) return;
 
   if (reply->error() == QNetworkReply::NoError) {
     task->album_cover.image_data = reply->readAll();
@@ -441,6 +477,7 @@ void AlbumCoverLoader::LoadRemoteImageFinished(QNetworkReply *reply, TaskPtr tas
     qLog(Error) << "Unable to get album cover from URL" << cover_url << reply->error() << reply->errorString();
   }
 
+  ClearImage(task);
   ProcessTask(task);
 
 }

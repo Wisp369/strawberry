@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2024, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -58,6 +58,7 @@
 #include <QScrollBar>
 #include <QtEvents>
 #include <QDrag>
+#include <QSignalBlocker>
 
 #include "includes/qt_blurimage.h"
 #include "core/song.h"
@@ -101,8 +102,8 @@ PlaylistView::PlaylistView(QWidget *parent)
       background_image_stretch_(false),
       background_image_do_not_cut_(true),
       background_image_keep_aspect_ratio_(true),
-      blur_radius_(AppearanceSettings::kDefaultBlurRadius),
-      opacity_level_(AppearanceSettings::kDefaultOpacityLevel),
+      blur_radius_(AppearanceSettings::kDefaultBackgroundImageBlurRadius),
+      opacity_level_(AppearanceSettings::kDefaultBackgroundImageOpacityLevel),
       background_initialized_(false),
       set_initial_header_layout_(false),
       header_state_loaded_(false),
@@ -140,7 +141,9 @@ PlaylistView::PlaylistView(QWidget *parent)
   setHeader(header_);
   header_->setSectionsMovable(true);
   header_->setFirstSectionMovable(true);
-  header_->setSortIndicator(static_cast<int>(Playlist::Column::Title), Qt::AscendingOrder);
+  // Lets clicking a sorted column cycle through to "unsorted" (clearing the indicator) instead of only toggling ascending/descending forever. Playlist::sort() doesn't restore the pre-sort order for this - it just stops tracking the playlist as sorted.
+  header_->setSortIndicatorClearable(true);
+  header_->setSortIndicator(-1, Qt::AscendingOrder);
 
   setStyle(style_);
   setMouseTracking(true);
@@ -260,8 +263,16 @@ void PlaylistView::SetItemDelegates() {
 void PlaylistView::setModel(QAbstractItemModel *m) {
 
   if (model()) {
+    // Stop hovering the rating while the hovered index of the old model is still valid, the old playlist can be deleted after switching to another one.
+    if (rating_delegate_) {
+      RatingHoverOut();
+    }
+
     QObject::disconnect(model(), &QAbstractItemModel::dataChanged, this, &PlaylistView::InvalidateCachedCurrentPixmap);
     QObject::disconnect(model(), &QAbstractItemModel::layoutAboutToBeChanged, this, &PlaylistView::RatingHoverOut);
+    QObject::disconnect(model(), &QAbstractItemModel::rowsAboutToBeInserted, this, &PlaylistView::RatingHoverOut);
+    QObject::disconnect(model(), &QAbstractItemModel::rowsAboutToBeRemoved, this, &PlaylistView::RatingHoverOut);
+    QObject::disconnect(model(), &QAbstractItemModel::modelAboutToBeReset, this, &PlaylistView::RatingHoverOut);
 
     // When changing the model, always invalidate the current pixmap.
     // If a remote client uses "stop after", without invaliding the stop mark would not appear.
@@ -271,13 +282,18 @@ void PlaylistView::setModel(QAbstractItemModel *m) {
   QTreeView::setModel(m);
 
   QObject::connect(model(), &QAbstractItemModel::dataChanged, this, &PlaylistView::InvalidateCachedCurrentPixmap);
+  // Stop hovering the rating before the rows change, while the hovered index is still valid, otherwise the hover is painted on the row it moved to, or the cursor is not reset when the row is removed.
   QObject::connect(model(), &QAbstractItemModel::layoutAboutToBeChanged, this, &PlaylistView::RatingHoverOut);
+  QObject::connect(model(), &QAbstractItemModel::rowsAboutToBeInserted, this, &PlaylistView::RatingHoverOut);
+  QObject::connect(model(), &QAbstractItemModel::rowsAboutToBeRemoved, this, &PlaylistView::RatingHoverOut);
+  QObject::connect(model(), &QAbstractItemModel::modelAboutToBeReset, this, &PlaylistView::RatingHoverOut);
 
 }
 
 void PlaylistView::SetPlaylist(Playlist *playlist) {
 
   if (playlist_) {
+    QObject::disconnect(playlist_, &Playlist::RestoreFinished, this, &PlaylistView::JumpToLastPlayedTrack);
     QObject::disconnect(playlist_, &Playlist::MaybeAutoscroll, this, &PlaylistView::MaybeAutoscroll);
     QObject::disconnect(playlist_, &Playlist::destroyed, this, &PlaylistView::PlaylistDestroyed);
     QObject::disconnect(playlist_, &Playlist::QueueChanged, this, &PlaylistView::Update);
@@ -286,6 +302,7 @@ void PlaylistView::SetPlaylist(Playlist *playlist) {
     QObject::disconnect(dynamic_controls_, &DynamicPlaylistControls::Expand, playlist_, &Playlist::ExpandDynamicPlaylist);
     QObject::disconnect(dynamic_controls_, &DynamicPlaylistControls::Repopulate, playlist_, &Playlist::RepopulateDynamicPlaylist);
     QObject::disconnect(dynamic_controls_, &DynamicPlaylistControls::TurnOff, playlist_, &Playlist::TurnOffDynamicPlaylist);
+    QObject::disconnect(playlist_, &Playlist::SortStateChanged, this, &PlaylistView::SortStateChanged);
   }
 
   playlist_ = playlist;
@@ -304,6 +321,7 @@ void PlaylistView::SetPlaylist(Playlist *playlist) {
   QObject::connect(dynamic_controls_, &DynamicPlaylistControls::Expand, playlist_, &Playlist::ExpandDynamicPlaylist);
   QObject::connect(dynamic_controls_, &DynamicPlaylistControls::Repopulate, playlist_, &Playlist::RepopulateDynamicPlaylist);
   QObject::connect(dynamic_controls_, &DynamicPlaylistControls::TurnOff, playlist_, &Playlist::TurnOffDynamicPlaylist);
+  QObject::connect(playlist_, &Playlist::SortStateChanged, this, &PlaylistView::SortStateChanged);
 
 }
 
@@ -312,7 +330,7 @@ void PlaylistView::LoadHeaderState() {
   Settings s;
   s.beginGroup(PlaylistSettings::kSettingsGroup);
   // Since we use serialized internal data structures, we cannot read anything but the current version
-  const int header_state_version = s.value(PlaylistSettings::kStateVersion, 0).toInt();
+  const int header_state_version = s.value(PlaylistSettings::kStateVersion, PlaylistSettings::kDefaultStateVersion).toInt();
   if (s.contains(PlaylistSettings::kState)) {
     if (header_state_version == kHeaderStateVersion) {
       header_state_ = s.value(PlaylistSettings::kState).toByteArray();
@@ -345,6 +363,15 @@ void PlaylistView::SetHeaderState() {
 
   if (!header_state_loaded_) return;
   header_state_ = header_->SaveState();
+
+}
+
+void PlaylistView::SortStateChanged(const bool is_sorted, const Playlist::Column column, const Qt::SortOrder sort_order) {
+
+  // Undoing or redoing a sort restores the playlist's item order directly (it doesn't go through a header click), so update the header's sort indicator to match without letting it trigger another sort of its own.
+  const QSignalBlocker blocker(header_);
+  header_->setSortIndicator(is_sorted ? static_cast<int>(column) : -1, sort_order);
+  SetHeaderState();
 
 }
 
@@ -735,8 +762,22 @@ void PlaylistView::keyPressEvent(QKeyEvent *event) {
 }
 
 void PlaylistView::contextMenuEvent(QContextMenuEvent *e) {
-  Q_EMIT RightClicked(e->globalPos(), indexAt(e->pos()));
+
+  QModelIndex index;
+  QPoint global_pos = e->globalPos();
+  if (e->reason() == QContextMenuEvent::Keyboard) {
+    index = currentIndex();
+    if (index.isValid()) {
+      global_pos = viewport()->mapToGlobal(visualRect(index).center());
+    }
+  }
+  else {
+    index = indexAt(e->pos());
+  }
+
+  Q_EMIT ShowPlaylistContextMenu(global_pos, index);
   e->accept();
+
 }
 
 void PlaylistView::RemoveSelected() {
@@ -767,7 +808,8 @@ void PlaylistView::RemoveSelected() {
   if (new_idx.isValid()) {
     // Workaround to update keyboard selected row, if it's not the first row (this also triggers selection)
     if (new_row != 0) {
-      keyPressEvent(new QKeyEvent(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier));
+      QKeyEvent key_event(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+      keyPressEvent(&key_event);
     }
     // Update visual selection with the entire row
     selectionModel()->select(new_idx, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
@@ -1210,17 +1252,17 @@ void PlaylistView::ReloadSettings() {
   Settings s;
 
   s.beginGroup(PlaylistSettings::kSettingsGroup);
-  bars_enabled_ = s.value(PlaylistSettings::kShowBars, true).toBool();
+  bars_enabled_ = s.value(PlaylistSettings::kShowBars, PlaylistSettings::kDefaultShowBars).toBool();
 #ifdef Q_OS_MACOS
   bool glow_effect = false;
 #else
   bool glow_effect = true;
 #endif
   glow_enabled_ = bars_enabled_ && s.value(PlaylistSettings::kGlowEffect, glow_effect).toBool();
-  bool editmetadatainline = s.value(PlaylistSettings::kEditMetadataInline, false).toBool();
-  select_track_ = s.value(PlaylistSettings::kSelectTrack, false).toBool();
-  auto_sort_ = s.value(PlaylistSettings::kAutoSort, false).toBool();
-  setAlternatingRowColors(s.value(PlaylistSettings::kAlternatingRowColors, true).toBool());
+  bool editmetadatainline = s.value(PlaylistSettings::kEditMetadataInline, PlaylistSettings::kDefaultEditMetadataInline).toBool();
+  select_track_ = s.value(PlaylistSettings::kSelectTrack, PlaylistSettings::kDefaultSelectTrack).toBool();
+  auto_sort_ = s.value(PlaylistSettings::kAutoSort, PlaylistSettings::kDefaultAutoSort).toBool();
+  setAlternatingRowColors(s.value(PlaylistSettings::kAlternatingRowColors, PlaylistSettings::kDefaultAlternatingRowColors).toBool());
   s.endGroup();
 
   s.beginGroup(AppearanceSettings::kSettingsGroup);
@@ -1229,11 +1271,11 @@ void PlaylistView::ReloadSettings() {
   int background_image_maxsize = s.value(AppearanceSettings::kBackgroundImageMaxSize).toInt();
   if (background_image_maxsize <= 10) background_image_maxsize = 9000;
   QString background_image_filename = s.value(AppearanceSettings::kBackgroundImageFilename).toString();
-  bool background_image_stretch = s.value(AppearanceSettings::kBackgroundImageStretch, false).toBool();
-  bool background_image_do_not_cut = s.value(AppearanceSettings::kBackgroundImageDoNotCut, true).toBool();
-  bool background_image_keep_aspect_ratio = s.value(AppearanceSettings::kBackgroundImageKeepAspectRatio, true).toBool();
-  int blur_radius = s.value(AppearanceSettings::kBlurRadius, AppearanceSettings::kDefaultBlurRadius).toInt();
-  int opacity_level = s.value(AppearanceSettings::kOpacityLevel, AppearanceSettings::kDefaultOpacityLevel).toInt();
+  bool background_image_stretch = s.value(AppearanceSettings::kBackgroundImageStretch, AppearanceSettings::kDefaultBackgroundImageStretch).toBool();
+  bool background_image_do_not_cut = s.value(AppearanceSettings::kBackgroundImageDoNotCut, AppearanceSettings::kDefaultBackgroundImageDoNotCut).toBool();
+  bool background_image_keep_aspect_ratio = s.value(AppearanceSettings::kBackgroundImageKeepAspectRatio, AppearanceSettings::kDefaultBackgroundImageKeepAspectRatio).toBool();
+  int blur_radius = s.value(AppearanceSettings::kBackgroundImageBlurRadius, AppearanceSettings::kDefaultBackgroundImageBlurRadius).toInt();
+  int opacity_level = s.value(AppearanceSettings::kBackgroundImageOpacityLevel, AppearanceSettings::kDefaultBackgroundImageOpacityLevel).toInt();
   QColor playlist_playing_song_color = s.value(AppearanceSettings::kPlaylistPlayingSongColor).value<QColor>();
   if (playlist_playing_song_color != playlist_playing_song_color_) {
     row_height_ = -1;
@@ -1245,20 +1287,20 @@ void PlaylistView::ReloadSettings() {
   if (!glow_enabled_) StopGlowing();
 
   // Background:
-  AppearanceSettings::BackgroundImageType background_image_type(AppearanceSettings::BackgroundImageType::Default);
+  AppearanceSettings::BackgroundImageType background_image_type(AppearanceSettings::kDefaultBackgroundImageType);
   if (background_image_type_var.isValid()) {
     background_image_type = static_cast<AppearanceSettings::BackgroundImageType>(background_image_type_var.toInt());
   }
   else {
-    background_image_type = AppearanceSettings::BackgroundImageType::Default;
+    background_image_type = AppearanceSettings::kDefaultBackgroundImageType;
   }
 
-  AppearanceSettings::BackgroundImagePosition background_image_position(AppearanceSettings::BackgroundImagePosition::BottomRight);
+  AppearanceSettings::BackgroundImagePosition background_image_position(AppearanceSettings::kDefaultBackgroundImagePosition);
   if (background_image_position_var.isValid()) {
     background_image_position = static_cast<AppearanceSettings::BackgroundImagePosition>(background_image_position_var.toInt());
   }
   else {
-    background_image_position = AppearanceSettings::BackgroundImagePosition::BottomRight;
+    background_image_position = AppearanceSettings::kDefaultBackgroundImagePosition;
   }
 
   // Check if background properties have changed.
@@ -1352,6 +1394,21 @@ void PlaylistView::resizeEvent(QResizeEvent *e) {
   if (dynamic_controls_->isVisible()) {
     RepositionDynamicControls();
   }
+
+}
+
+void PlaylistView::changeEvent(QEvent *event) {
+
+  if (event->type() == QEvent::PaletteChange) {
+    // The current track bar is colored with the highlight color and the cached row is drawn with the palette text color.
+    // The bar is created again when it's drawn, when the row height is known.
+    currenttrack_bar_left_.clear();
+    currenttrack_bar_mid_.clear();
+    currenttrack_bar_right_.clear();
+    InvalidateCachedCurrentPixmap();
+  }
+
+  QTreeView::changeEvent(event);
 
 }
 
@@ -1480,10 +1537,14 @@ void PlaylistView::AlbumCoverLoaded(const Song &song, const AlbumCoverLoaderResu
 
 void PlaylistView::set_background_image(const QImage &image) {
 
-  // Save previous image, for fading
-  previous_background_image_ = cached_scaled_background_image_;
-  previous_background_image_x_ = current_background_image_x_;
-  previous_background_image_y_ = current_background_image_y_;
+  // Save previous image, for fading.
+  // The scaled image is only updated when it's painted, which doesn't happen while the window is minimized, so it's only the previous image when it was painted after the image was set, otherwise it can be the image from before, like the cover of the album played before stopping.
+  // When it was not painted, the previous image which is still fading out is kept.
+  if (!force_background_redraw_) {
+    previous_background_image_ = cached_scaled_background_image_;
+    previous_background_image_x_ = current_background_image_x_;
+    previous_background_image_y_ = current_background_image_y_;
+  }
 
   if (image.isNull() || image.format() == QImage::Format_ARGB32) {
     background_image_ = image;
@@ -1600,7 +1661,8 @@ void PlaylistView::RatingHoverIn(const QModelIndex &idx, const QPoint pos) {
 
 void PlaylistView::RatingHoverOut() {
 
-  if (editTriggers() & QAbstractItemView::NoEditTriggers) {
+  // This is also called when rows change, so only when hovering the rating.
+  if (editTriggers() & QAbstractItemView::NoEditTriggers || !rating_delegate_->is_mouse_over()) {
     return;
   }
 

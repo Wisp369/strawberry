@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -66,6 +66,7 @@ bool MusicbrainzCoverProvider::StartSearch(const QString &artist, const QString 
 
   SearchRequest request(id, artist, album);
   queue_search_requests_ << request;
+  searches_ << id;
 
   if (!timer_flush_requests_->isActive()) {
     timer_flush_requests_->start();
@@ -75,15 +76,25 @@ bool MusicbrainzCoverProvider::StartSearch(const QString &artist, const QString 
 
 }
 
+void MusicbrainzCoverProvider::CancelSearch(const int id) {
+
+  searches_.remove(id);
+
+  // The requests are sent one each second, the request for the canceled search would otherwise still be sent before the requests for the next searches.
+  // FlushRequests() stops the timer when the queue is empty.
+  queue_search_requests_.removeIf([id](const SearchRequest &request) { return request.id == id; });
+
+}
+
 void MusicbrainzCoverProvider::SendSearchRequest(const SearchRequest &request) {
 
-  const QString query = QStringLiteral("release:\"%1\" AND artist:\"%2\"").arg(request.album.trimmed().replace(u'"', "\""_L1), request.artist.trimmed().replace(u'"', "\""_L1));
+  const QString query = QStringLiteral("release:\"%1\" AND artist:\"%2\"").arg(request.album.trimmed().replace(u'"', "\\\""_L1), request.artist.trimmed().replace(u'"', "\\\""_L1));
   QUrlQuery url_query;
   url_query.addQueryItem(u"query"_s, query);
   url_query.addQueryItem(u"limit"_s, QString::number(kLimit));
   url_query.addQueryItem(u"fmt"_s, u"json"_s);
   QNetworkReply *reply = CreateGetRequest(QUrl(QLatin1String(kReleaseSearchUrl)), url_query);
-  QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, request]() { HandleSearchReply(reply, request.id); });
+  QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, request]() { HandleSearchReply(reply, request.id, request.artist); });
 
 }
 
@@ -101,7 +112,7 @@ void MusicbrainzCoverProvider::FlushRequests() {
 JsonBaseRequest::JsonObjectResult MusicbrainzCoverProvider::ParseJsonObject(QNetworkReply *reply) {
 
   if (reply->error() != QNetworkReply::NoError && reply->error() < 200) {
-    return ReplyDataResult(ErrorCode::NetworkError, QStringLiteral("%1 (%2)").arg(reply->errorString()).arg(reply->error()));
+    return ReplyDataResult(ErrorCode::NetworkError, QStringLiteral("%1 (%2)").arg(reply->errorString(), QString::number(reply->error())));
   }
 
   JsonObjectResult result(ErrorCode::Success);
@@ -135,7 +146,7 @@ JsonBaseRequest::JsonObjectResult MusicbrainzCoverProvider::ParseJsonObject(QNet
   if (result.error_code != ErrorCode::APIError) {
     if (reply->error() != QNetworkReply::NoError) {
       result.error_code = ErrorCode::NetworkError;
-      result.error_message = QStringLiteral("%1 (%2)").arg(reply->errorString()).arg(reply->error());
+      result.error_message = QStringLiteral("%1 (%2)").arg(reply->errorString(), QString::number(reply->error()));
     }
     else if (result.http_status_code != 200) {
       result.error_code = ErrorCode::HttpError;
@@ -147,12 +158,15 @@ JsonBaseRequest::JsonObjectResult MusicbrainzCoverProvider::ParseJsonObject(QNet
 
 }
 
-void MusicbrainzCoverProvider::HandleSearchReply(QNetworkReply *reply, const int search_id) {
+void MusicbrainzCoverProvider::HandleSearchReply(QNetworkReply *reply, const int search_id, const QString &search_artist) {
 
   if (!replies_.contains(reply)) return;
   replies_.removeAll(reply);
   QObject::disconnect(reply, nullptr, this, nullptr);
   reply->deleteLater();
+
+  // The search was canceled while the request was sent.
+  if (!searches_.remove(search_id)) return;
 
   CoverProviderSearchResults results;
   const QScopeGuard search_finished = qScopeGuard([this, search_id, &results]() { Q_EMIT SearchFinished(search_id, results); });
@@ -205,6 +219,7 @@ void MusicbrainzCoverProvider::HandleSearchReply(QNetworkReply *reply, const int
     const QJsonArray array_artists = value_artists.toArray();
     int i = 0;
     QString artist;
+    bool artist_matched_search = false;
     for (const QJsonValue &value_artist : array_artists) {
       if (!value_artist.isObject()) {
         Error(u"Invalid Json reply, artist is not a object."_s);
@@ -229,8 +244,13 @@ void MusicbrainzCoverProvider::HandleSearchReply(QNetworkReply *reply, const int
       }
       artist = obj_artist2["name"_L1].toString();
       ++i;
+      if (artist.compare(search_artist, Qt::CaseInsensitive) == 0) {
+        artist_matched_search = true;
+        break;
+      }
     }
-    if (i > 1) artist = "Various artists"_L1;
+    // Only collapse to "Various artists" for multi-credit releases where none of the credited artists matched the searched artist; otherwise keep the matching name for better scoring.
+    if (i > 1 && !artist_matched_search) artist = "Various artists"_L1;
 
     const QString id = object_release["id"_L1].toString();
     const QString album = object_release["title"_L1].toString();

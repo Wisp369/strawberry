@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2020-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2020-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -22,10 +22,11 @@
 
 #include "config.h"
 
+#include <QFutureWatcher>
+#include <QMutex>
 #include <QMap>
 #include <QString>
 #include <QUrl>
-#include <QMutex>
 
 #include "includes/shared_ptr.h"
 #include "jsonlyricsprovider.h"
@@ -45,9 +46,17 @@ class GeniusLyricsProvider : public JsonLyricsProvider {
   void Authenticate() override;
   void ClearSession() override;
 
+  bool has_compiled_api_credentials() const override;
+  bool supports_custom_api_credentials() const override;
+  QString api_credentials_settings_group() const override;
+  QString api_credentials_use_custom_key() const override;
+  QString api_credentials_id_key() const override;
+  QString api_credentials_secret_key() const override;
   virtual bool authenticated() const override;
   virtual bool use_authorization_header() const override;
   virtual QByteArray authorization_header() const override;
+
+  void ReloadSettings() override;
 
  protected Q_SLOTS:
   void StartSearch(const int id, const LyricsSearchRequest &request) override;
@@ -71,11 +80,12 @@ class GeniusLyricsProvider : public JsonLyricsProvider {
 
  private:
   JsonObjectResult ParseJsonObject(QNetworkReply *reply);
+  void ParseLyricsFromHTMLFinished(QFutureWatcher<QString> *watcher, GeniusLyricsSearchContextPtr search, const GeniusLyricsLyricContext &lyric);
   void EndSearch(GeniusLyricsSearchContextPtr search, const GeniusLyricsLyricContext &lyric = GeniusLyricsLyricContext());
   void EndSearch(const int id, const LyricsSearchRequest &request, const LyricsSearchResults &results = LyricsSearchResults());
 
  private Q_SLOTS:
-  void OAuthFinished(const bool success, const QString &error);
+  void OAuthFinished(const bool success, const QString &error, const bool invalid_grant = false);
   void HandleSearchReply(QNetworkReply *reply, const int id);
   void HandleLyricReply(QNetworkReply *reply, const int search_id, const QUrl &url);
 
@@ -84,8 +94,13 @@ class GeniusLyricsProvider : public JsonLyricsProvider {
 
  private:
   OAuthenticator *oauth_;
+  QString client_id_;
+  QString client_secret_;
+  bool api_credentials_initialized_ = false;
   mutable QMutex mutex_access_token_;
   QMap<int, SharedPtr<GeniusLyricsSearchContext>> requests_search_;
+
+  Q_DISABLE_COPY_MOVE(GeniusLyricsProvider)
 };
 
 #endif  // GENIUSLYRICSPROVIDER_H

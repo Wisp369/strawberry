@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -42,7 +42,7 @@ class AudioScrobbler : public QObject {
 
  public:
   explicit AudioScrobbler(QObject *parent = nullptr);
-  ~AudioScrobbler();
+  ~AudioScrobbler() override;
 
   void AddService(SharedPtr<ScrobblerService> service);
   void RemoveService(SharedPtr<ScrobblerService> service);
@@ -68,7 +68,7 @@ class AudioScrobbler : public QObject {
   bool prefer_albumartist() const { return settings_->prefer_albumartist(); }
   bool ShowErrorDialog() const { return settings_->show_error_dialog(); }
   bool strip_remastered() const { return settings_->strip_remastered(); }
-  QList<Song::Source> sources() const { return settings_->sources(); }
+  const QList<Song::Source> &sources() const { return settings_->sources(); }
 
   void UpdateNowPlaying(const Song &song);
   void ClearPlaying();
@@ -78,7 +78,8 @@ class AudioScrobbler : public QObject {
   void ToggleScrobbling();
   void ToggleOffline();
   void ErrorReceived(const QString &error);
-  void Submit();
+  void Start();
+  void Stop();
   void Love();
   void WriteCache();
 

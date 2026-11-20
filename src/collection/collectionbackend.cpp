@@ -30,6 +30,7 @@
 #include <QThread>
 #include <QMutex>
 #include <QSet>
+#include <QHash>
 #include <QMap>
 #include <QList>
 #include <QVariant>
@@ -53,11 +54,22 @@
 
 #include "collectiondirectory.h"
 #include "collectionbackend.h"
-#include "collectionfilteroptions.h"
 #include "collectionquery.h"
 #include "collectiontask.h"
 
 using namespace Qt::Literals::StringLiterals;
+
+namespace {
+
+// The path is the directory itself, or a path in it.
+bool PathInDirectory(const QString &path, const QString &directory_path) {
+
+  if (path == directory_path) return true;
+  return path.startsWith(directory_path.endsWith(u'/') ? directory_path : directory_path + u'/');
+
+}
+
+}  // namespace
 
 CollectionBackend::CollectionBackend(QObject *parent)
     : CollectionBackendInterface(parent),
@@ -219,13 +231,18 @@ void CollectionBackend::ChangeDirPath(const int id, const QString &old_path, con
   const QByteArray old_url = QUrl::fromLocalFile(old_path).toEncoded();
   const QByteArray new_url = QUrl::fromLocalFile(new_path).toEncoded();
 
-  const qint64 path_len = old_url.length();
+  // SQLite substr() is 1-indexed, so start one character past the old prefix to drop it.
+  // The subdirectories table stores plain filesystem paths, while the songs table stores file:// URLs, so each needs its own prefix and offset.
+  // The URLs are percent encoded, so their length is the same in SQLite and here.
+  const qint64 song_substr_start = old_url.length() + 1;
 
-  // Do the subdirs table
+  // Do the subdirs table (paths are plain filesystem paths)
   {
+    // SQLite counts the characters of the old path itself, it counts code points, while QString::length() counts UTF-16 code units, which differ for characters such as emoji.
     SqlQuery q(db);
-    q.prepare(QStringLiteral("UPDATE %1 SET path=:path || substr(path, %2) WHERE directory=:id").arg(subdirs_table_).arg(path_len));
-    q.BindValue(u":path"_s, new_url);
+    q.prepare(QStringLiteral("UPDATE %1 SET path=:path || substr(path, length(:old_path) + 1) WHERE directory_id=:id").arg(subdirs_table_));
+    q.BindValue(u":path"_s, new_path);
+    q.BindValue(u":old_path"_s, old_path);
     q.BindValue(u":id"_s, id);
     if (!q.Exec()) {
       db_->ReportErrors(q);
@@ -233,10 +250,10 @@ void CollectionBackend::ChangeDirPath(const int id, const QString &old_path, con
     }
   }
 
-  // Do the songs table
+  // Do the songs table (urls are file:// URLs)
   {
     SqlQuery q(db);
-    q.prepare(QStringLiteral("UPDATE %1 SET url=:path || substr(url, %2) WHERE directory=:id").arg(songs_table_).arg(path_len));
+    q.prepare(QStringLiteral("UPDATE %1 SET url=:path || substr(url, %2) WHERE directory_id=:id").arg(songs_table_).arg(song_substr_start));
     q.BindValue(u":path"_s, new_url);
     q.BindValue(u":id"_s, id);
     if (!q.Exec()) {
@@ -535,43 +552,54 @@ void CollectionBackend::AddOrUpdateSubdirs(const CollectionSubdirectoryList &sub
   QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
 
+  // Prepare the queries once, and only bind the values for each subdirectory.
+  SqlQuery q_dir_path(db);
+  q_dir_path.prepare(QStringLiteral("SELECT path FROM %1 WHERE ROWID = :id").arg(dirs_table_));
+  SqlQuery q_exists(db);
+  q_exists.prepare(QStringLiteral("SELECT ROWID FROM %1 WHERE directory_id = :id AND path = :path").arg(subdirs_table_));
+  SqlQuery q_update(db);
+  q_update.prepare(QStringLiteral("UPDATE %1 SET mtime = :mtime WHERE directory_id = :id AND path = :path").arg(subdirs_table_));
+  SqlQuery q_insert(db);
+  q_insert.prepare(QStringLiteral("INSERT INTO %1 (directory_id, path, mtime) VALUES (:id, :path, :mtime)").arg(subdirs_table_));
+
+  // Subdirectories are usually added in batches from the same directory, so remember the directory paths, the path is null when the directory doesn't exist.
+  QHash<int, QString> directory_paths;
+
   ScopedTransaction transaction(&db);
   for (const CollectionSubdirectory &subdir : subdirs) {
-    // See if this subdirectory already exists in the database
-    bool exists = false;
-    {
-      SqlQuery q(db);
-      q.prepare(QStringLiteral("SELECT ROWID FROM %1 WHERE directory_id = :id AND path = :path").arg(subdirs_table_));
-      q.BindValue(u":id"_s, subdir.directory_id);
-      q.BindValue(u":path"_s, subdir.path);
-      if (!q.Exec()) {
-        db_->ReportErrors(q);
-        return;
-      }
-      exists = q.next();
-    }
 
-    if (exists) {
-      SqlQuery q(db);
-      q.prepare(QStringLiteral("UPDATE %1 SET mtime = :mtime WHERE directory_id = :id AND path = :path").arg(subdirs_table_));
-      q.BindValue(u":mtime"_s, subdir.mtime);
-      q.BindValue(u":id"_s, subdir.directory_id);
-      q.BindValue(u":path"_s, subdir.path);
-      if (!q.Exec()) {
-        db_->ReportErrors(q);
+    // A scan can finish after the directory is removed, then the subdirectories would be added for a directory which doesn't exist.
+    // The directory IDs are also reused, so another directory added before the scan finishes can have the same ID, the subdirectories would then be added for that directory.
+    // The subdirectories are found from the directory path, so they're only added when they're in the path of the directory with the ID.
+    QHash<int, QString>::const_iterator directory_it = directory_paths.constFind(subdir.directory_id);
+    if (directory_it == directory_paths.constEnd()) {
+      q_dir_path.BindValue(u":id"_s, subdir.directory_id);
+      if (!q_dir_path.Exec()) {
+        db_->ReportErrors(q_dir_path);
         return;
       }
+      directory_it = directory_paths.insert(subdir.directory_id, q_dir_path.next() ? q_dir_path.value(0).toString() : QString());
+      q_dir_path.finish();
     }
-    else {
-      SqlQuery q(db);
-      q.prepare(QStringLiteral("INSERT INTO %1 (directory_id, path, mtime) VALUES (:id, :path, :mtime)").arg(subdirs_table_));
-      q.BindValue(u":id"_s, subdir.directory_id);
-      q.BindValue(u":path"_s, subdir.path);
-      q.BindValue(u":mtime"_s, subdir.mtime);
-      if (!q.Exec()) {
-        db_->ReportErrors(q);
-        return;
-      }
+    if (directory_it.value().isNull() || !PathInDirectory(subdir.path, directory_it.value())) continue;
+
+    // See if this subdirectory already exists in the database
+    q_exists.BindValue(u":id"_s, subdir.directory_id);
+    q_exists.BindValue(u":path"_s, subdir.path);
+    if (!q_exists.Exec()) {
+      db_->ReportErrors(q_exists);
+      return;
+    }
+    const bool exists = q_exists.next();
+    q_exists.finish();
+
+    SqlQuery &q = exists ? q_update : q_insert;
+    q.BindValue(u":mtime"_s, subdir.mtime);
+    q.BindValue(u":id"_s, subdir.directory_id);
+    q.BindValue(u":path"_s, subdir.path);
+    if (!q.Exec()) {
+      db_->ReportErrors(q);
+      return;
     }
   }
 
@@ -584,10 +612,11 @@ void CollectionBackend::DeleteSubdirs(const CollectionSubdirectoryList &subdirs)
   QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
 
+  SqlQuery q(db);
+  q.prepare(QStringLiteral("DELETE FROM %1 WHERE directory_id = :id AND path = :path").arg(subdirs_table_));
+
   ScopedTransaction transaction(&db);
   for (const CollectionSubdirectory &subdir : subdirs) {
-    SqlQuery q(db);
-    q.prepare(QStringLiteral("DELETE FROM %1 WHERE directory_id = :id AND path = :path").arg(subdirs_table_));
     q.BindValue(u":id"_s, subdir.directory_id);
     q.BindValue(u":path"_s, subdir.path);
     if (!q.Exec()) {
@@ -628,6 +657,23 @@ void CollectionBackend::AddOrUpdateSongsAsync(const SongList &songs) {
 
 void CollectionBackend::AddOrUpdateSongs(const SongList &songs) {
 
+  AddOrUpdateSongsInternal(songs, QHash<int, Song>());
+
+}
+
+void CollectionBackend::AddOrUpdateScannedSongs(const SongList &songs, const SongList &previous_songs) {
+
+  QHash<int, Song> previous_songs_by_id;
+  for (const Song &previous_song : previous_songs) {
+    if (previous_song.id() != -1) previous_songs_by_id.insert(previous_song.id(), previous_song);
+  }
+
+  AddOrUpdateSongsInternal(songs, previous_songs_by_id);
+
+}
+
+void CollectionBackend::AddOrUpdateSongsInternal(const SongList &songs, const QHash<int, Song> &previous_songs) {
+
   QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
 
@@ -637,42 +683,103 @@ void CollectionBackend::AddOrUpdateSongs(const SongList &songs) {
   SongList added_songs;
   SongList changed_songs;
 
+  // Prepare the queries once, and only bind the values for each song.
+  SqlQuery q_check_dir(db);
+  if (!dirs_table_.isEmpty()) {
+    q_check_dir.prepare(QStringLiteral("SELECT ROWID FROM %1 WHERE ROWID = :id").arg(dirs_table_));
+  }
+  SqlQuery q_song_exists(db);
+  q_song_exists.prepare(QStringLiteral("SELECT ROWID FROM %1 WHERE ROWID = :id").arg(songs_table_));
+  SqlQuery q_current_song(db);
+  if (!previous_songs.isEmpty()) {
+    q_current_song.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE ROWID = :id").arg(Song::kRowIdColumnSpec, songs_table_));
+  }
+  SqlQuery q_find_url(db);
+  // The CUE sheet is matched too, the media file of a CUE sheet can also have a song for the whole media file, for example while the CUE sheet can't be read, which starts at the same position as the first CUE song.
+  q_find_url.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE (url = :url1 OR url = :url2 OR url = :url3 OR url = :url4) AND beginning = :beginning AND IFNULL(cue_path, '') = :cue_path ORDER BY unavailable ASC LIMIT 1").arg(Song::kRowIdColumnSpec, songs_table_));
+  SqlQuery q_update(db);
+  q_update.prepare(QStringLiteral("UPDATE %1 SET %2 WHERE ROWID = :id").arg(songs_table_, Song::kUpdateSpec));
+  SqlQuery q_insert(db);
+  q_insert.prepare(QStringLiteral("INSERT INTO %1 (%2) VALUES (%3)").arg(songs_table_, Song::kColumnSpec, Song::kBindSpec));
+
+  // Songs are usually added in batches from the same directory, so remember which directories exist.
+  QHash<int, bool> directory_exists;
+
+  const auto update_song = [this, &q_update](const Song &song_to_update) {
+    song_to_update.BindToQuery(&q_update);
+    q_update.BindValue(u":id"_s, song_to_update.id());
+    if (!q_update.Exec()) {
+      db_->ReportErrors(q_update);
+      return false;
+    }
+    return true;
+  };
+
+  // A query failing for one song only skips that song, otherwise the transaction is rolled back, and all the songs of the batch are lost.
+  // SQLite normally only rolls back the failed statement, but for some errors, like when the disk is full, it rolls back the transaction, then stop, the songs before it were not saved.
   for (const Song &song : songs) {
 
     // Do a sanity check first - make sure the song's directory still exists
     // This is to fix a possible race condition when a directory is removed while CollectionWatcher is scanning it.
     if (!dirs_table_.isEmpty()) {
-      SqlQuery check_dir(db);
-      check_dir.prepare(QStringLiteral("SELECT ROWID FROM %1 WHERE ROWID = :id").arg(dirs_table_));
-      check_dir.BindValue(u":id"_s, song.directory_id());
-      if (!check_dir.Exec()) {
-        db_->ReportErrors(check_dir);
-        return;
+      QHash<int, bool>::const_iterator directory_it = directory_exists.constFind(song.directory_id());
+      if (directory_it == directory_exists.constEnd()) {
+        q_check_dir.BindValue(u":id"_s, song.directory_id());
+        if (!q_check_dir.Exec()) {
+          db_->ReportErrors(q_check_dir);
+          if (!transaction.active()) return;
+          continue;
+        }
+        directory_it = directory_exists.insert(song.directory_id(), q_check_dir.next());
+        q_check_dir.finish();
       }
 
-      if (!check_dir.next()) continue;
+      if (!directory_it.value()) continue;
 
     }
 
     if (song.id() != -1) {  // This song exists in the DB.
 
-      // Get the previous song data first
-      Song old_song(GetSongById(song.id()));
-      if (!old_song.is_valid()) continue;
+      Song updated_song = song;
 
-      // Update
-      {
-        SqlQuery q(db);
-        q.prepare(QStringLiteral("UPDATE %1 SET %2 WHERE ROWID = :id").arg(songs_table_, Song::kUpdateSpec));
-        song.BindToQuery(&q);
-        q.BindValue(u":id"_s, song.id());
-        if (!q.Exec()) {
-          db_->ReportErrors(q);
-          return;
+      QHash<int, Song>::const_iterator previous_song_it = previous_songs.constFind(song.id());
+      if (previous_song_it == previous_songs.constEnd()) {
+        // Make sure it still exists
+        q_song_exists.BindValue(u":id"_s, song.id());
+        if (!q_song_exists.Exec()) {
+          db_->ReportErrors(q_song_exists);
+          if (!transaction.active()) return;
+          continue;
         }
+        const bool song_exists = q_song_exists.next();
+        q_song_exists.finish();
+        if (!song_exists) continue;
+      }
+      else {
+        // The song was made from the previous song, which can be from long ago, a scan only updates the songs when it's finished.
+        // The current song is read in this transaction, so changes made since then, for example playing the song during the scan, are not reverted.
+        q_current_song.BindValue(u":id"_s, song.id());
+        if (!q_current_song.Exec()) {
+          db_->ReportErrors(q_current_song);
+          if (!transaction.active()) return;
+          continue;
+        }
+        Song current_song(source_);
+        if (q_current_song.next()) {
+          current_song.InitFromQuery(q_current_song, true);
+        }
+        q_current_song.finish();
+        if (!current_song.is_valid()) continue;
+        updated_song.MergeUserSetDataChangedSince(previous_song_it.value(), current_song);
       }
 
-      changed_songs << song;
+      // Update
+      if (!update_song(updated_song)) {
+        if (!transaction.active()) return;
+        continue;
+      }
+
+      changed_songs << updated_song;
 
       continue;
 
@@ -680,7 +787,7 @@ void CollectionBackend::AddOrUpdateSongs(const SongList &songs) {
     else if (!song.song_id().isEmpty()) {  // Song has a unique id, check if the song exists.
 
       // Get the previous song data first
-      Song old_song(GetSongBySongId(song.song_id()));
+      Song old_song(GetSongBySongId(song.song_id(), db));
 
       if (old_song.is_valid() && old_song.id() != -1) {
 
@@ -688,15 +795,9 @@ void CollectionBackend::AddOrUpdateSongs(const SongList &songs) {
         new_song.set_id(old_song.id());
 
         // Update
-        {
-          SqlQuery q(db);
-          q.prepare(QStringLiteral("UPDATE %1 SET %2 WHERE ROWID = :id").arg(songs_table_, Song::kUpdateSpec));
-          new_song.BindToQuery(&q);
-          q.BindValue(u":id"_s, new_song.id());
-          if (!q.Exec()) {
-            db_->ReportErrors(q);
-            return;
-          }
+        if (!update_song(new_song)) {
+          if (!transaction.active()) return;
+          continue;
         }
 
         changed_songs << new_song;
@@ -704,23 +805,56 @@ void CollectionBackend::AddOrUpdateSongs(const SongList &songs) {
         continue;
       }
     }
+    else {
+      // Local/device song without a unique song ID: guard against inserting a duplicate URL.
+      // The callers (collection watcher / organize) are responsible for setting the id when a song already exists,
+      // but a missed match (different directory_id, Unicode NFC/NFD normalization, or a scan racing a not-yet-committed insert) would otherwise insert a second row for a URL that is already present,
+      // and there is no UNIQUE(url) constraint to catch it.
+      // Match by url and beginning (so distinct CUE tracks sharing one file are kept apart) and include unavailable rows, so a returning file restores its existing row instead of being duplicated.
+      Song existing_song(source_);
+      q_find_url.BindValue(u":url1"_s, song.url().toString());
+      q_find_url.BindValue(u":url2"_s, song.url().toString(QUrl::FullyEncoded));
+      q_find_url.BindValue(u":url3"_s, song.url().toEncoded(QUrl::FullyDecoded));
+      q_find_url.BindValue(u":url4"_s, song.url().toEncoded(QUrl::FullyEncoded));
+      q_find_url.BindValue(u":beginning"_s, song.beginning_nanosec());
+      // Not a null string, which would be bound as NULL.
+      q_find_url.BindValue(u":cue_path"_s, song.has_cue() ? song.cue_path() : u""_s);
+      if (!q_find_url.Exec()) {
+        db_->ReportErrors(q_find_url);
+        if (!transaction.active()) return;
+        continue;
+      }
+      if (q_find_url.next()) {
+        existing_song.InitFromQuery(q_find_url, true);
+      }
+      q_find_url.finish();
+      if (existing_song.is_valid() && existing_song.id() != -1) {
+        Song new_song = song;
+        new_song.set_id(existing_song.id());
+        // Don't lose user data: a missed match means the incoming song carries freshly-read (zeroed) statistics.
+        new_song.MergeUserSetData(existing_song, true, true);
+        if (!update_song(new_song)) {
+          if (!transaction.active()) return;
+          continue;
+        }
+        changed_songs << new_song;
+        continue;
+      }
+    }
 
     // Create new song
 
-    int id = -1;
-    {  // Insert the row and create a new ID
-      SqlQuery q(db);
-      q.prepare(QStringLiteral("INSERT INTO %1 (%2) VALUES (%3)").arg(songs_table_, Song::kColumnSpec, Song::kBindSpec));
-      song.BindToQuery(&q);
-      if (!q.Exec()) {
-        db_->ReportErrors(q);
-        return;
-      }
-      // Get the new ID
-      id = q.lastInsertId().toInt();
+    // Insert the row and create a new ID
+    song.BindToQuery(&q_insert);
+    if (!q_insert.Exec()) {
+      db_->ReportErrors(q_insert);
+      if (!transaction.active()) return;
+      continue;
     }
+    // Get the new ID
+    const int id = q_insert.lastInsertId().toInt();
 
-    if (id == -1) return;
+    if (id == -1) continue;
 
     Song song_copy(song);
     song_copy.set_id(id);
@@ -728,7 +862,7 @@ void CollectionBackend::AddOrUpdateSongs(const SongList &songs) {
 
   }
 
-  transaction.Commit();
+  if (!transaction.Commit()) return;
 
   if (!added_songs.isEmpty()) Q_EMIT SongsAdded(added_songs);
   if (!changed_songs.isEmpty()) Q_EMIT SongsChanged(changed_songs);
@@ -739,11 +873,11 @@ void CollectionBackend::AddOrUpdateSongs(const SongList &songs) {
 
 }
 
-void CollectionBackend::UpdateSongsBySongIDAsync(const SongMap &new_songs) {
-  QMetaObject::invokeMethod(this, "UpdateSongsBySongID", Qt::QueuedConnection, Q_ARG(SongMap, new_songs));
+void CollectionBackend::UpdateSongsBySongIDAsync(const SongMap &new_songs, const bool delete_missing_songs) {
+  QMetaObject::invokeMethod(this, "UpdateSongsBySongID", Qt::QueuedConnection, Q_ARG(SongMap, new_songs), Q_ARG(bool, delete_missing_songs));
 }
 
-void CollectionBackend::UpdateSongsBySongID(const SongMap &new_songs) {
+void CollectionBackend::UpdateSongsBySongID(const SongMap &new_songs, const bool delete_missing_songs) {
 
   QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
@@ -767,9 +901,10 @@ void CollectionBackend::UpdateSongsBySongID(const SongMap &new_songs) {
   // Add or update songs.
   const QList new_songs_list = new_songs.values();
   for (const Song &new_song : new_songs_list) {
-    if (old_songs.contains(new_song.song_id())) {
+    const SongMap::const_iterator old_song_it = old_songs.constFind(new_song.song_id());
+    if (old_song_it != old_songs.constEnd()) {
 
-      Song old_song = old_songs[new_song.song_id()];
+      const Song &old_song = old_song_it.value();
 
       if (!new_song.IsAllMetadataEqual(old_song) || !new_song.IsFingerprintEqual(old_song)) {  // Update existing song.
 
@@ -813,8 +948,8 @@ void CollectionBackend::UpdateSongsBySongID(const SongMap &new_songs) {
     }
   }
 
-  // Delete songs
-  const QList old_songs_list = old_songs.values();
+  // Delete songs, unless some of the songs could not be fetched, then the songs missing from new_songs can still exist.
+  const QList old_songs_list = delete_missing_songs ? old_songs.values() : QList<Song>();
   for (const Song &old_song : old_songs_list) {
     if (!new_songs.contains(old_song.song_id())) {
       {
@@ -847,10 +982,11 @@ void CollectionBackend::UpdateMTimesOnly(const SongList &songs) {
   QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
 
+  SqlQuery q(db);
+  q.prepare(QStringLiteral("UPDATE %1 SET mtime = :mtime WHERE ROWID = :id").arg(songs_table_));
+
   ScopedTransaction transaction(&db);
   for (const Song &song : songs) {
-    SqlQuery q(db);
-    q.prepare(QStringLiteral("UPDATE %1 SET mtime = :mtime WHERE ROWID = :id").arg(songs_table_));
     q.BindValue(u":mtime"_s, song.mtime());
     q.BindValue(u":id"_s, song.id());
     if (!q.Exec()) {
@@ -871,10 +1007,11 @@ void CollectionBackend::DeleteSongs(const SongList &songs) {
   QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
 
+  SqlQuery q(db);
+  q.prepare(QStringLiteral("DELETE FROM %1 WHERE ROWID = :id").arg(songs_table_));
+
   ScopedTransaction transaction(&db);
   for (const Song &song : songs) {
-    SqlQuery q(db);
-    q.prepare(QStringLiteral("DELETE FROM %1 WHERE ROWID = :id").arg(songs_table_));
     q.BindValue(u":id"_s, song.id());
     if (!q.Exec()) {
       db_->ReportErrors(q);
@@ -893,7 +1030,7 @@ void CollectionBackend::DeleteSongs(const SongList &songs) {
 }
 
 void CollectionBackend::DeleteSongsByUrlsAsync(const QList<QUrl> &urls) {
-  QMetaObject::invokeMethod(this, "DeleteSongsByUrl", Qt::QueuedConnection, Q_ARG(QList<QUrl>, urls));
+  QMetaObject::invokeMethod(this, [this, urls]() { DeleteSongsByUrls(urls); }, Qt::QueuedConnection);
 }
 
 void CollectionBackend::DeleteSongsByUrls(const QList<QUrl> &urls) {
@@ -915,12 +1052,24 @@ void CollectionBackend::MarkSongsUnavailable(const SongList &songs, const bool u
   QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
 
+  // Songs are expired by when they were last seen, which is only updated for available songs after a scan.
+  // A song which becomes unavailable is last seen now, otherwise the scan which marks it unavailable expires it right away when the previous scan was long ago, for example when Strawberry wasn't started for a long time and the drive with the music isn't mounted yet.
+  // A song which was already unavailable keeps when it was last seen.
   SqlQuery query(db);
-  query.prepare(QStringLiteral("UPDATE %1 SET unavailable = %2 WHERE ROWID = :id").arg(songs_table_).arg(static_cast<int>(unavailable)));
+  if (unavailable) {
+    query.prepare(QStringLiteral("UPDATE %1 SET lastseen = CASE WHEN unavailable = 0 THEN :lastseen ELSE lastseen END, unavailable = 1 WHERE ROWID = :id").arg(songs_table_));
+  }
+  else {
+    query.prepare(QStringLiteral("UPDATE %1 SET unavailable = 0 WHERE ROWID = :id").arg(songs_table_));
+  }
 
+  const qint64 lastseen = QDateTime::currentSecsSinceEpoch();
   ScopedTransaction transaction(&db);
   for (const Song &song : songs) {
     query.BindValue(u":id"_s, song.id());
+    if (unavailable) {
+      query.BindValue(u":lastseen"_s, lastseen);
+    }
     if (!query.Exec()) {
       db_->ReportErrors(query);
       return;
@@ -932,7 +1081,12 @@ void CollectionBackend::MarkSongsUnavailable(const SongList &songs, const bool u
     Q_EMIT SongsDeleted(songs);
   }
   else {
-    Q_EMIT SongsAdded(songs);
+    // The songs were given as they were when unavailable, the receivers should get them as they are now.
+    SongList available_songs = songs;
+    for (Song &song : available_songs) {
+      song.set_unavailable(false);
+    }
+    Q_EMIT SongsAdded(available_songs);
   }
 
   UpdateTotalSongCountAsync();
@@ -941,12 +1095,12 @@ void CollectionBackend::MarkSongsUnavailable(const SongList &songs, const bool u
 
 }
 
-QStringList CollectionBackend::GetAll(const QString &column, const CollectionFilterOptions &filter_options) {
+QStringList CollectionBackend::GetAll(const QString &column) {
 
   QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
 
-  CollectionQuery query(db, songs_table_, filter_options);
+  CollectionQuery query(db, songs_table_);
   query.SetColumnSpec(u"DISTINCT "_s + column);
   query.AddCompilationRequirement(false);
 
@@ -963,25 +1117,25 @@ QStringList CollectionBackend::GetAll(const QString &column, const CollectionFil
 
 }
 
-QStringList CollectionBackend::GetAllArtists(const CollectionFilterOptions &opt) {
+QStringList CollectionBackend::GetAllArtists() {
 
-  return GetAll(u"artist"_s, opt);
+  return GetAll(u"artist"_s);
 
 }
 
-QStringList CollectionBackend::GetAllArtistsWithAlbums(const CollectionFilterOptions &opt) {
+QStringList CollectionBackend::GetAllArtistsWithAlbums() {
 
   QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
 
   // Albums with 'albumartist' field set:
-  CollectionQuery query(db, songs_table_, opt);
+  CollectionQuery query(db, songs_table_);
   query.SetColumnSpec(u"DISTINCT albumartist"_s);
   query.AddCompilationRequirement(false);
   query.AddWhere(u"album"_s, ""_L1, u"!="_s);
 
   // Albums with no 'albumartist' (extract 'artist'):
-  CollectionQuery query2(db, songs_table_, opt);
+  CollectionQuery query2(db, songs_table_);
   query2.SetColumnSpec(u"DISTINCT artist"_s);
   query2.AddCompilationRequirement(false);
   query2.AddWhere(u"album"_s, ""_L1, u"!="_s);
@@ -1009,20 +1163,20 @@ QStringList CollectionBackend::GetAllArtistsWithAlbums(const CollectionFilterOpt
 
 }
 
-CollectionBackend::AlbumList CollectionBackend::GetAllAlbums(const CollectionFilterOptions &opt) {
-  return GetAlbums(QString(), false, opt);
+CollectionBackend::AlbumList CollectionBackend::GetAllAlbums() {
+  return GetAlbums(QString(), false);
 }
 
-CollectionBackend::AlbumList CollectionBackend::GetAlbumsByArtist(const QString &artist, const CollectionFilterOptions &opt) {
-  return GetAlbums(artist, false, opt);
+CollectionBackend::AlbumList CollectionBackend::GetAlbumsByArtist(const QString &artist) {
+  return GetAlbums(artist, false);
 }
 
-SongList CollectionBackend::GetArtistSongs(const QString &effective_albumartist, const CollectionFilterOptions &opt) {
+SongList CollectionBackend::GetArtistSongs(const QString &effective_albumartist) {
 
   QSqlDatabase db(db_->Connect());
   QMutexLocker l(db_->Mutex());
 
-  CollectionQuery query(db, songs_table_, opt);
+  CollectionQuery query(db, songs_table_);
   query.AddCompilationRequirement(false);
   query.AddWhere(u"effective_albumartist"_s, effective_albumartist);
 
@@ -1035,15 +1189,14 @@ SongList CollectionBackend::GetArtistSongs(const QString &effective_albumartist,
 
 }
 
-SongList CollectionBackend::GetAlbumSongs(const QString &effective_albumartist, const QString &album, const CollectionFilterOptions &opt) {
+SongList CollectionBackend::GetAlbumSongs(const QString &effective_albumartist, const QString &album) {
 
   QSqlDatabase db(db_->Connect());
   QMutexLocker l(db_->Mutex());
 
-  CollectionQuery query(db, songs_table_, opt);
-  query.AddCompilationRequirement(false);
-  query.AddWhere(u"effective_albumartist"_s, effective_albumartist);
-  query.AddWhere(u"album"_s, album);
+  // The album is matched like when the album art is updated, the songs of compilations are included, so the cover can be saved to them too.
+  CollectionQuery query(db, songs_table_);
+  query.AddAlbumRequirement(effective_albumartist, album);
 
   SongList songs;
   if (!ExecCollectionQuery(&query, songs)) {
@@ -1054,12 +1207,12 @@ SongList CollectionBackend::GetAlbumSongs(const QString &effective_albumartist, 
 
 }
 
-SongList CollectionBackend::GetSongsByAlbum(const QString &album, const CollectionFilterOptions &opt) {
+SongList CollectionBackend::GetSongsByAlbum(const QString &album) {
 
   QSqlDatabase db(db_->Connect());
   QMutexLocker l(db_->Mutex());
 
-  CollectionQuery query(db, songs_table_, opt);
+  CollectionQuery query(db, songs_table_);
   query.AddCompilationRequirement(false);
   query.AddWhere(u"album"_s, album);
 
@@ -1139,10 +1292,19 @@ SongList CollectionBackend::GetSongsByForeignId(const QStringList &ids, const QS
   QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
 
-  QString in = ids.join(u',');
+  // Bind each id as a positional parameter so the (possibly untrusted) foreign ids can't break out of the SQL.
+  QStringList placeholders;
+  placeholders.reserve(ids.count());
+  for (int i = 0; i < ids.count(); ++i) {
+    placeholders << u"?"_s;
+  }
+  const QString in = placeholders.join(u',');
 
   SqlQuery q(db);
-  q.prepare(QStringLiteral("SELECT %3.ROWID, %2, %3.%4 FROM %3, %1 WHERE %3.%4 IN (in) AND %1.ROWID = %3.ROWID AND unavailable = 0").arg(songs_table_, Song::kColumnSpec, table, column, in));
+  q.prepare(QStringLiteral("SELECT %3.ROWID, %2, %3.%4 FROM %3, %1 WHERE %3.%4 IN (%5) AND %1.ROWID = %3.ROWID AND unavailable = 0").arg(songs_table_, Song::kColumnSpec, table, column, in));
+  for (const QString &id : ids) {
+    q.addBindValue(id);
+  }
   if (!q.Exec()) {
     db_->ReportErrors(q);
     return SongList();
@@ -1153,10 +1315,17 @@ SongList CollectionBackend::GetSongsByForeignId(const QStringList &ids, const QS
     const QString foreign_id = q.value(static_cast<int>(Song::kColumns.count()) + 1).toString();
     const qint64 index = ids.indexOf(foreign_id);
     if (index == -1) continue;
-
     ret[index].InitFromQuery(q, true);
   }
-  return ret.toList();
+
+  // Drop any placeholder entries for ids that had no match, returning only valid songs.
+  SongList songs;
+  songs.reserve(ret.count());
+  for (const Song &song : std::as_const(ret)) {
+    if (song.is_valid()) songs << song;
+  }
+
+  return songs;
 
 }
 
@@ -1253,7 +1422,8 @@ SongList CollectionBackend::GetSongsByUrl(const QUrl &url, const bool unavailabl
   QSqlDatabase db(db_->Connect());
 
   SqlQuery q(db);
-  q.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE (url = :url1 OR url = :url2 OR url = :url3 OR url = :url4) AND unavailable = :unavailable").arg(Song::kRowIdColumnSpec, songs_table_));
+  // In the order of the songs in the file, like the tracks of a CUE sheet.
+  q.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE (url = :url1 OR url = :url2 OR url = :url3 OR url = :url4) AND unavailable = :unavailable ORDER BY beginning").arg(Song::kRowIdColumnSpec, songs_table_));
   q.BindValue(u":url1"_s, url.toString());
   q.BindValue(u":url2"_s, url.toString(QUrl::FullyEncoded));
   q.BindValue(u":url3"_s, url.toEncoded(QUrl::FullyDecoded));
@@ -1303,15 +1473,19 @@ Song CollectionBackend::GetSongBySongId(const QString &song_id, QSqlDatabase &db
 
 SongList CollectionBackend::GetSongsBySongId(const QStringList &song_ids, QSqlDatabase &db) {
 
-  QStringList song_ids2;
-  song_ids2.reserve(song_ids.count());
-  for (const QString &song_id : song_ids) {
-    song_ids2 << QLatin1Char('\'') + song_id + QLatin1Char('\'');
+  // Bind each id as a positional parameter so the (possibly untrusted) song ids can't break out of the SQL.
+  QStringList placeholders;
+  placeholders.reserve(song_ids.count());
+  for (int i = 0; i < song_ids.count(); ++i) {
+    placeholders << u"?"_s;
   }
-  QString in = song_ids2.join(u',');
+  const QString in = placeholders.join(u',');
 
   SqlQuery q(db);
   q.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE SONG_ID IN (%3)").arg(Song::kRowIdColumnSpec, songs_table_, in));
+  for (const QString &song_id : song_ids) {
+    q.addBindValue(song_id);
+  }
   if (!q.Exec()) {
     db_->ReportErrors(q);
     return SongList();
@@ -1353,16 +1527,16 @@ SongList CollectionBackend::GetSongsByFingerprint(const QString &fingerprint) {
 }
 
 
-CollectionBackend::AlbumList CollectionBackend::GetCompilationAlbums(const CollectionFilterOptions &opt) {
-  return GetAlbums(QString(), true, opt);
+CollectionBackend::AlbumList CollectionBackend::GetCompilationAlbums() {
+  return GetAlbums(QString(), true);
 }
 
-SongList CollectionBackend::GetCompilationSongs(const QString &album, const CollectionFilterOptions &opt) {
+SongList CollectionBackend::GetCompilationSongs(const QString &album) {
 
   QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
 
-  CollectionQuery query(db, songs_table_, opt);
+  CollectionQuery query(db, songs_table_);
   query.SetColumnSpec(u"%songs_table.ROWID, "_s + Song::kColumnSpec);
   query.AddCompilationRequirement(true);
   query.AddWhere(u"album"_s, album);
@@ -1410,12 +1584,13 @@ void CollectionBackend::CompilationsNeedUpdating() {
     QString directory = url.toString(QUrl::PreferLocalFile | QUrl::RemoveFilename);
 
     CompilationInfo &info = compilation_info[directory + album];
-    info.urls << url;
+    QList<QUrl> &urls = compilation_detected ? info.urls_compilation_detected : info.urls_not_compilation_detected;
+    if (!urls.contains(url)) {
+      urls << url;
+    }
     if (!info.artists.contains(artist)) {
       info.artists << artist;
     }
-    if (compilation_detected) info.has_compilation_detected++;
-    else info.has_not_compilation_detected++;
   }
 
   // Now mark the songs that we think are in compilations
@@ -1428,18 +1603,11 @@ void CollectionBackend::CompilationsNeedUpdating() {
     const CompilationInfo &info = it.value();
 
     // If there were more than one 'effective album artist' for this album directory, then it's a compilation.
-
-    for (const QUrl &url : info.urls) {
-      if (info.artists.count() > 1) {  // This directory+album is a compilation.
-        if (info.has_not_compilation_detected > 0) {  // Run updates if any of the songs is not marked as compilations.
-          UpdateCompilations(db, changed_songs, url, true);
-        }
-      }
-      else {
-        if (info.has_compilation_detected > 0) {
-          UpdateCompilations(db, changed_songs, url, false);
-        }
-      }
+    // Only update the URLs with songs that are not marked correctly already, the others don't change.
+    const bool compilation_detected = info.artists.count() > 1;
+    const QList<QUrl> &urls = compilation_detected ? info.urls_not_compilation_detected : info.urls_compilation_detected;
+    for (const QUrl &url : urls) {
+      UpdateCompilations(db, changed_songs, url, compilation_detected);
     }
   }
 
@@ -1491,12 +1659,12 @@ bool CollectionBackend::UpdateCompilations(const QSqlDatabase &db, SongList &cha
 
 }
 
-CollectionBackend::AlbumList CollectionBackend::GetAlbums(const QString &artist, const bool compilation_required, const CollectionFilterOptions &opt) {
+CollectionBackend::AlbumList CollectionBackend::GetAlbums(const QString &artist, const bool compilation_required) {
 
   QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
 
-  CollectionQuery query(db, songs_table_, opt);
+  CollectionQuery query(db, songs_table_);
   query.SetColumnSpec(u"url, filetype, cue_path, effective_albumartist, album, compilation_effective, art_embedded, art_automatic, art_manual, art_unset"_s);
   query.SetOrderBy(u"effective_albumartist, album, url"_s);
 
@@ -1562,6 +1730,10 @@ CollectionBackend::AlbumList CollectionBackend::GetAlbums(const QString &artist,
     if (!filetype.isEmpty()) {
       key.append(filetype);
     }
+    // Songs from CUE sheets are listed as a separate album, the cover can't be embedded in them like for the songs in their own files, and the album only has the CUE sheet of its first song.
+    if (!key.isEmpty() && !album_info.cue_path.isEmpty()) {
+      key.append(u"-cue"_s);
+    }
 
     if (key.isEmpty()) continue;
 
@@ -1612,6 +1784,38 @@ CollectionBackend::Album CollectionBackend::GetAlbumArt(const QString &effective
 
 }
 
+QString CollectionBackend::AlbumWhereClause(const QString &effective_albumartist) {
+
+  // Albums without an album artist are compilations or albums without an artist, they are listed like that by GetAlbums(), so the cover manager updates them without an album artist.
+  if (effective_albumartist.isEmpty()) {
+    return QLatin1String(CollectionQuery::kNoAlbumArtistWhereClause) + " AND album = :album"_L1;
+  }
+
+  return u"effective_albumartist = :effective_albumartist AND album = :album"_s;
+
+}
+
+SongList CollectionBackend::GetAlbumSongsForArtUpdate(const QSqlDatabase &db, const QString &effective_albumartist, const QString &album) {
+
+  SongList songs;
+
+  CollectionQuery q(db, songs_table_);
+  q.SetColumnSpec(Song::kRowIdColumnSpec);
+  q.AddAlbumRequirement(effective_albumartist, album);
+  if (!q.Exec()) {
+    ReportErrors(q);
+    return songs;
+  }
+  while (q.Next()) {
+    Song song(source_);
+    song.InitFromQuery(q, true);
+    songs << song;
+  }
+
+  return songs;
+
+}
+
 void CollectionBackend::UpdateEmbeddedAlbumArtAsync(const QString &effective_albumartist, const QString &album, const bool art_embedded) {
 
   QMetaObject::invokeMethod(this, "UpdateEmbeddedAlbumArt", Qt::QueuedConnection, Q_ARG(QString, effective_albumartist), Q_ARG(QString, album), Q_ARG(bool, art_embedded));
@@ -1625,9 +1829,15 @@ void CollectionBackend::UpdateEmbeddedAlbumArt(const QString &effective_albumart
 
   {
     SqlQuery q(db);
-    q.prepare(QStringLiteral("UPDATE %1 SET art_embedded = :art_embedded, art_unset = 0 WHERE effective_albumartist = :effective_albumartist AND album = :album AND unavailable = 0").arg(songs_table_));
+    // Removing the embedded cover keeps art_unset, since deleting and unsetting a cover removes the embedded cover after the cover is unset.
+    if (art_embedded) {
+      q.prepare(QStringLiteral("UPDATE %1 SET art_embedded = :art_embedded, art_unset = 0 WHERE %2 AND unavailable = 0").arg(songs_table_, AlbumWhereClause(effective_albumartist)));
+    }
+    else {
+      q.prepare(QStringLiteral("UPDATE %1 SET art_embedded = :art_embedded WHERE %2 AND unavailable = 0").arg(songs_table_, AlbumWhereClause(effective_albumartist)));
+    }
     q.BindValue(u":art_embedded"_s, art_embedded ? 1 : 0);
-    q.BindValue(u":effective_albumartist"_s, effective_albumartist);
+    if (!effective_albumartist.isEmpty()) q.BindValue(u":effective_albumartist"_s, effective_albumartist);
     q.BindValue(u":album"_s, album);
     if (!q.Exec()) {
       db_->ReportErrors(q);
@@ -1635,26 +1845,66 @@ void CollectionBackend::UpdateEmbeddedAlbumArt(const QString &effective_albumart
     }
   }
 
-  SongList songs;
-  {
-    CollectionQuery q(db, songs_table_);
-    q.SetColumnSpec(Song::kRowIdColumnSpec);
-    q.AddWhere(u"effective_albumartist"_s, effective_albumartist);
-    q.AddWhere(u"album"_s, album);
-    if (!q.Exec()) {
-      ReportErrors(q);
-      return;
-    }
-    while (q.Next()) {
-      Song song(source_);
-      song.InitFromQuery(q, true);
-      songs << song;
-    }
-  }
-
+  const SongList songs = GetAlbumSongsForArtUpdate(db, effective_albumartist, album);
   if (!songs.isEmpty()) {
     Q_EMIT SongsChanged(songs);
   }
+
+}
+
+void CollectionBackend::UpdateEmbeddedAlbumArtByUrlsAsync(const QList<QUrl> &urls, const bool art_embedded) {
+
+  QMetaObject::invokeMethod(this, [this, urls, art_embedded]() { UpdateEmbeddedAlbumArtByUrls(urls, art_embedded); }, Qt::QueuedConnection);
+
+}
+
+void CollectionBackend::UpdateEmbeddedAlbumArtByUrls(const QList<QUrl> &urls, const bool art_embedded) {
+
+  // The songs are read and updated while holding the lock, so the songs sent with SongsChanged are not changed by another thread in between.
+  QMutexLocker l(db_->Mutex());
+  QSqlDatabase db(db_->Connect());
+
+  // Only the songs in the files the cover was saved to are updated, the album can have songs in other files, like copies of the album in another file type.
+  // Each URL is only used once, the songs of a CUE sheet share the URL of the file, and GetSongsByUrl() already returns all of them.
+  SongList songs;
+  QList<QUrl> unique_urls;
+  for (const QUrl &url : urls) {
+    if (unique_urls.contains(url)) continue;
+    unique_urls << url;
+    songs << GetSongsByUrl(url);
+  }
+  if (songs.isEmpty()) return;
+
+  {
+    SqlQuery q(db);
+    // Removing the embedded cover keeps art_unset, like in UpdateEmbeddedAlbumArt().
+    if (art_embedded) {
+      q.prepare(QStringLiteral("UPDATE %1 SET art_embedded = 1, art_unset = 0 WHERE ROWID = :id").arg(songs_table_));
+    }
+    else {
+      q.prepare(QStringLiteral("UPDATE %1 SET art_embedded = 0 WHERE ROWID = :id").arg(songs_table_));
+    }
+
+    ScopedTransaction transaction(&db);
+    for (const Song &song : std::as_const(songs)) {
+      q.BindValue(u":id"_s, song.id());
+      if (!q.Exec()) {
+        db_->ReportErrors(q);
+        return;
+      }
+    }
+    // The updates are rolled back when committing fails, the songs are not changed then.
+    if (!transaction.Commit()) return;
+  }
+
+  for (Song &song : songs) {
+    song.set_art_embedded(art_embedded);
+    if (art_embedded) {
+      song.set_art_unset(false);
+    }
+  }
+
+  Q_EMIT SongsChanged(songs);
 
 }
 
@@ -1671,9 +1921,9 @@ void CollectionBackend::UpdateManualAlbumArt(const QString &effective_albumartis
 
   {
     SqlQuery q(db);
-    q.prepare(QStringLiteral("UPDATE %1 SET art_manual = :art_manual, art_unset = 0 WHERE effective_albumartist = :effective_albumartist AND album = :album AND unavailable = 0").arg(songs_table_));
+    q.prepare(QStringLiteral("UPDATE %1 SET art_manual = :art_manual, art_unset = 0 WHERE %2 AND unavailable = 0").arg(songs_table_, AlbumWhereClause(effective_albumartist)));
     q.BindValue(u":art_manual"_s, art_manual.isValid() ? art_manual.toString(QUrl::FullyEncoded) : ""_L1);
-    q.BindValue(u":effective_albumartist"_s, effective_albumartist);
+    if (!effective_albumartist.isEmpty()) q.BindValue(u":effective_albumartist"_s, effective_albumartist);
     q.BindValue(u":album"_s, album);
     if (!q.Exec()) {
       db_->ReportErrors(q);
@@ -1681,23 +1931,7 @@ void CollectionBackend::UpdateManualAlbumArt(const QString &effective_albumartis
     }
   }
 
-  SongList songs;
-  {
-    CollectionQuery q(db, songs_table_);
-    q.SetColumnSpec(Song::kRowIdColumnSpec);
-    q.AddWhere(u"effective_albumartist"_s, effective_albumartist);
-    q.AddWhere(u"album"_s, album);
-    if (!q.Exec()) {
-      ReportErrors(q);
-      return;
-    }
-    while (q.Next()) {
-      Song song(source_);
-      song.InitFromQuery(q, true);
-      songs << song;
-    }
-  }
-
+  const SongList songs = GetAlbumSongsForArtUpdate(db, effective_albumartist, album);
   if (!songs.isEmpty()) {
     Q_EMIT SongsChanged(songs);
   }
@@ -1717,8 +1951,8 @@ void CollectionBackend::UnsetAlbumArt(const QString &effective_albumartist, cons
 
   {
     SqlQuery q(db);
-    q.prepare(QStringLiteral("UPDATE %1 SET art_unset = 1, art_manual = '', art_automatic = '', art_embedded = '' WHERE effective_albumartist = :effective_albumartist AND album = :album AND unavailable = 0").arg(songs_table_));
-    q.BindValue(u":effective_albumartist"_s, effective_albumartist);
+    q.prepare(QStringLiteral("UPDATE %1 SET art_unset = 1, art_manual = '', art_automatic = '', art_embedded = 0 WHERE %2 AND unavailable = 0").arg(songs_table_, AlbumWhereClause(effective_albumartist)));
+    if (!effective_albumartist.isEmpty()) q.BindValue(u":effective_albumartist"_s, effective_albumartist);
     q.BindValue(u":album"_s, album);
     if (!q.Exec()) {
       db_->ReportErrors(q);
@@ -1726,23 +1960,7 @@ void CollectionBackend::UnsetAlbumArt(const QString &effective_albumartist, cons
     }
   }
 
-  SongList songs;
-  {
-    CollectionQuery q(db, songs_table_);
-    q.SetColumnSpec(Song::kRowIdColumnSpec);
-    q.AddWhere(u"effective_albumartist"_s, effective_albumartist);
-    q.AddWhere(u"album"_s, album);
-    if (!q.Exec()) {
-      ReportErrors(q);
-      return;
-    }
-    while (q.Next()) {
-      Song song(source_);
-      song.InitFromQuery(q, true);
-      songs << song;
-    }
-  }
-
+  const SongList songs = GetAlbumSongsForArtUpdate(db, effective_albumartist, album);
   if (!songs.isEmpty()) {
     Q_EMIT SongsChanged(songs);
   }
@@ -1762,9 +1980,9 @@ void CollectionBackend::ClearAlbumArt(const QString &effective_albumartist, cons
 
   {
     SqlQuery q(db);
-    q.prepare(QStringLiteral("UPDATE %1 SET art_embedded = 0, art_automatic = '', art_manual = '', art_unset = :art_unset WHERE effective_albumartist = :effective_albumartist AND album = :album AND unavailable = 0").arg(songs_table_));
+    q.prepare(QStringLiteral("UPDATE %1 SET art_embedded = 0, art_automatic = '', art_manual = '', art_unset = :art_unset WHERE %2 AND unavailable = 0").arg(songs_table_, AlbumWhereClause(effective_albumartist)));
     q.BindValue(u":art_unset"_s, art_unset ? 1 : 0);
-    q.BindValue(u":effective_albumartist"_s, effective_albumartist);
+    if (!effective_albumartist.isEmpty()) q.BindValue(u":effective_albumartist"_s, effective_albumartist);
     q.BindValue(u":album"_s, album);
     if (!q.Exec()) {
       db_->ReportErrors(q);
@@ -1772,23 +1990,7 @@ void CollectionBackend::ClearAlbumArt(const QString &effective_albumartist, cons
     }
   }
 
-  SongList songs;
-  {
-    CollectionQuery q(db, songs_table_);
-    q.SetColumnSpec(Song::kRowIdColumnSpec);
-    q.AddWhere(u"effective_albumartist"_s, effective_albumartist);
-    q.AddWhere(u"album"_s, album);
-    if (!q.Exec()) {
-      ReportErrors(q);
-      return;
-    }
-    while (q.Next()) {
-      Song song(source_);
-      song.InitFromQuery(q, true);
-      songs << song;
-    }
-  }
-
+  const SongList songs = GetAlbumSongsForArtUpdate(db, effective_albumartist, album);
   if (!songs.isEmpty()) {
     Q_EMIT SongsChanged(songs);
   }
@@ -1920,9 +2122,10 @@ bool CollectionBackend::ResetPlayStatistics(const QStringList &id_str_list) {
   QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
 
+  // The IDs are integers (QString::number of a QList<int>), so they can be inlined safely.
+  // A bound ":ids" parameter would be treated as a single scalar string ("1,2,3") and match no rows.
   SqlQuery q(db);
-  q.prepare(QStringLiteral("UPDATE %1 SET playcount = 0, skipcount = 0, lastplayed = -1 WHERE ROWID IN (:ids)").arg(songs_table_));
-  q.BindValue(u":ids"_s, id_str_list.join(u','));
+  q.prepare(QStringLiteral("UPDATE %1 SET playcount = 0, skipcount = 0, lastplayed = -1 WHERE ROWID IN (%2)").arg(songs_table_, id_str_list.join(u',')));
   if (!q.Exec()) {
     db_->ReportErrors(q);
     return false;
@@ -1961,13 +2164,16 @@ void CollectionBackend::DeleteAll() {
 
 }
 
-SongList CollectionBackend::ExecuteQuery(const QString &sql) {
+SongList CollectionBackend::ExecuteQuery(const QString &sql, const QVariantList &bound_values) {
 
   QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
 
   SqlQuery query(db);
   query.prepare(sql);
+  for (const QVariant &v : bound_values) {
+    query.addBindValue(v);
+  }
   if (!query.Exec()) {
     db_->ReportErrors(query);
     return SongList();
@@ -2016,34 +2222,48 @@ SongList CollectionBackend::GetSongsBy(const QString &artist, const QString &alb
 
 void CollectionBackend::UpdateLastPlayed(const QString &artist, const QString &album, const QString &title, const qint64 lastplayed) {
 
+  // Lock before looking up the songs, so they can't be deleted, and their ROWID reused, before they are updated.
+  QMutexLocker l(db_->Mutex());
+
   const SongList songs = GetSongsBy(artist, album, title);
   if (songs.isEmpty()) {
     qLog(Debug) << "Could not find a matching song in the database for" << artist << album << title;
     return;
   }
 
-  QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
 
+  ScopedTransaction transaction(&db);
+  if (!transaction.started()) return;
+
+  QStringList updated_ids;
   for (const Song &song : songs) {
-    if (song.lastplayed() >= lastplayed) {
-      continue;
-    }
     SqlQuery q(db);
-    q.prepare(QStringLiteral("UPDATE %1 SET lastplayed = :lastplayed WHERE ROWID = :id").arg(songs_table_));
+    q.prepare(QStringLiteral("UPDATE %1 SET lastplayed = :lastplayed WHERE ROWID = :id AND lastplayed < :lastplayed_compare").arg(songs_table_));
     q.BindValue(u":lastplayed"_s, lastplayed);
+    q.BindValue(u":lastplayed_compare"_s, lastplayed);
     q.BindValue(u":id"_s, song.id());
     if (!q.Exec()) {
       db_->ReportErrors(q);
-      continue;
+      return;
+    }
+    if (q.numRowsAffected() > 0) {
+      updated_ids << QString::number(song.id());
     }
   }
 
-  Q_EMIT SongsStatisticsChanged(SongList() << songs);
+  if (!transaction.Commit()) return;
+
+  if (updated_ids.isEmpty()) return;
+
+  Q_EMIT SongsStatisticsChanged(GetSongsById(updated_ids, db));
 
 }
 
 void CollectionBackend::UpdatePlayCount(const QString &artist, const QString &title, const int playcount, const bool save_tags) {
+
+  // Lock before looking up the songs, so they can't be deleted, and their ROWID reused, before they are updated.
+  QMutexLocker l(db_->Mutex());
 
   const SongList songs = GetSongsBy(artist, QString(), title);
   if (songs.isEmpty()) {
@@ -2051,21 +2271,33 @@ void CollectionBackend::UpdatePlayCount(const QString &artist, const QString &ti
     return;
   }
 
-  QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
 
+  ScopedTransaction transaction(&db);
+  if (!transaction.started()) return;
+
+  // Only update and emit the songs that don't have the playcount already, so their tags are not saved again for nothing.
+  QStringList updated_ids;
   for (const Song &song : songs) {
     SqlQuery q(db);
-    q.prepare(QStringLiteral("UPDATE %1 SET playcount = :playcount WHERE ROWID = :id").arg(songs_table_));
+    q.prepare(QStringLiteral("UPDATE %1 SET playcount = :playcount WHERE ROWID = :id AND playcount != :playcount_compare").arg(songs_table_));
     q.BindValue(u":playcount"_s, playcount);
     q.BindValue(u":id"_s, song.id());
+    q.BindValue(u":playcount_compare"_s, playcount);
     if (!q.Exec()) {
       db_->ReportErrors(q);
       return;
     }
+    if (q.numRowsAffected() > 0) {
+      updated_ids << QString::number(song.id());
+    }
   }
 
-  Q_EMIT SongsStatisticsChanged(SongList() << songs, save_tags);
+  if (!transaction.Commit()) return;
+
+  if (updated_ids.isEmpty()) return;
+
+  Q_EMIT SongsStatisticsChanged(GetSongsById(updated_ids, db), save_tags);
 
 }
 
@@ -2110,6 +2342,131 @@ void CollectionBackend::UpdateSongRatingAsync(const int id, const float rating, 
 
 void CollectionBackend::UpdateSongsRatingAsync(const QList<int> &ids, const float rating, const bool save_tags) {
   QMetaObject::invokeMethod(this, "UpdateSongsRating", Qt::QueuedConnection, Q_ARG(QList<int>, ids), Q_ARG(float, rating), Q_ARG(bool, save_tags));
+}
+
+void CollectionBackend::UpdateSongsLyricsAsync(const SongList &lyrics_songs, const SongList &synced_lyrics_songs) {
+  QMetaObject::invokeMethod(this, "UpdateSongsLyrics", Qt::QueuedConnection, Q_ARG(SongList, lyrics_songs), Q_ARG(SongList, synced_lyrics_songs));
+}
+
+void CollectionBackend::UpdateSongsLyrics(const SongList &lyrics_songs, const SongList &synced_lyrics_songs) {
+
+  QMutexLocker l(db_->Mutex());
+  QSqlDatabase db(db_->Connect());
+
+  // Only update the columns of the changed lyrics, so other changes to the songs since they were loaded, like the playcount or the other lyrics, are not overwritten.
+  // One transaction for all songs, instead of one for each song.
+  ScopedTransaction transaction(&db);
+
+  QStringList song_ids;
+  for (const bool synced : {false, true}) {
+    const SongList &songs = synced ? synced_lyrics_songs : lyrics_songs;
+    for (const Song &song : songs) {
+      if (song.id() == -1) continue;
+      SqlQuery q(db);
+      if (synced) {
+        q.prepare(QStringLiteral("UPDATE %1 SET synced_lyrics = :lyrics, synced_lyrics_storage_type = :storage_type, lrc_mtime = :lrc_mtime WHERE ROWID = :id").arg(songs_table_));
+        q.BindStringValue(u":lyrics"_s, song.synced_lyrics());
+        q.BindValue(u":storage_type"_s, static_cast<int>(song.synced_lyrics_storage_type()));
+        q.BindValue(u":lrc_mtime"_s, song.lrc_mtime());
+      }
+      else {
+        q.prepare(QStringLiteral("UPDATE %1 SET lyrics = :lyrics, lyrics_storage_type = :storage_type WHERE ROWID = :id").arg(songs_table_));
+        q.BindStringValue(u":lyrics"_s, song.lyrics());
+        q.BindValue(u":storage_type"_s, static_cast<int>(song.lyrics_storage_type()));
+      }
+      q.BindValue(u":id"_s, song.id());
+      if (!q.Exec()) {
+        db_->ReportErrors(q);
+        // The transaction was rolled back, the updates after this would be committed one by one without being notified.
+        if (!transaction.active()) return;
+        continue;
+      }
+      const QString song_id = QString::number(song.id());
+      if (!song_ids.contains(song_id)) song_ids << song_id;
+    }
+  }
+
+  if (!transaction.Commit()) return;
+
+  if (song_ids.isEmpty()) return;
+
+  const SongList changed_songs = GetSongsById(song_ids, db);
+  if (!changed_songs.isEmpty()) Q_EMIT SongsChanged(changed_songs);
+
+}
+
+void CollectionBackend::UpdateSongLyrics(const int id, const bool synced_lyrics, const QString &lyrics, const int storage_type, const bool only_if_empty, const bool save_tags) {
+
+  if (id == -1) return;
+
+  QMutexLocker l(db_->Mutex());
+  QSqlDatabase db(db_->Connect());
+
+  // Only update the columns for these lyrics, so other changes to the song, like the playcount, are not overwritten.
+  const QString lyrics_column = synced_lyrics ? u"synced_lyrics"_s : u"lyrics"_s;
+  SqlQuery q(db);
+  // Empty lyrics stored in the database are lyrics cleared on purpose, those are not empty in this sense.
+  q.prepare(QStringLiteral("UPDATE %1 SET %2 = :lyrics, %2_storage_type = :storage_type WHERE ROWID = :id%3").arg(songs_table_, lyrics_column, only_if_empty ? QStringLiteral(" AND (%1 IS NULL OR %1 = '') AND %1_storage_type != :database_storage_type").arg(lyrics_column) : QString()));
+  q.BindStringValue(u":lyrics"_s, lyrics);
+  q.BindValue(u":storage_type"_s, storage_type);
+  q.BindValue(u":id"_s, id);
+  if (only_if_empty) {
+    q.BindValue(u":database_storage_type"_s, static_cast<int>(Song::StorageType::Database));
+  }
+  if (!q.Exec()) {
+    db_->ReportErrors(q);
+    return;
+  }
+
+  if (q.numRowsAffected() <= 0) {
+    qLog(Debug) << "Song" << id << "already has lyrics or they were cleared, not saving the lyrics found";
+    return;
+  }
+
+  const SongList new_song_list = GetSongsById(QStringList() << QString::number(id), db);
+
+  // Only the lyrics given here are to be saved to the tags, not other lyrics deliberately stored in the database.
+  Q_EMIT SongsLyricsChanged(new_song_list, save_tags && !synced_lyrics, save_tags && synced_lyrics);
+
+}
+
+void CollectionBackend::UpdateSongLyricsAsync(const int id, const bool synced_lyrics, const QString &lyrics, const Song::StorageType storage_type, const bool only_if_empty, const bool save_tags) {
+  QMetaObject::invokeMethod(this, "UpdateSongLyrics", Qt::QueuedConnection, Q_ARG(int, id), Q_ARG(bool, synced_lyrics), Q_ARG(QString, lyrics), Q_ARG(int, static_cast<int>(storage_type)), Q_ARG(bool, only_if_empty), Q_ARG(bool, save_tags));
+}
+
+void CollectionBackend::UpdateSongLyricsStorageType(const int id, const bool synced_lyrics, const QString &expected_lyrics, const int expected_storage_type, const int storage_type) {
+
+  if (id == -1) return;
+
+  QMutexLocker l(db_->Mutex());
+  QSqlDatabase db(db_->Connect());
+
+  // Compare and set in one statement, so newer lyrics, or the same lyrics saved somewhere else in the meantime, for example from the tag editor, are not changed.
+  const QString lyrics_column = synced_lyrics ? u"synced_lyrics"_s : u"lyrics"_s;
+  SqlQuery q(db);
+  q.prepare(QStringLiteral("UPDATE %1 SET %2_storage_type = :storage_type WHERE ROWID = :id AND %2 = :lyrics AND %2_storage_type = :expected_storage_type").arg(songs_table_, lyrics_column));
+  q.BindValue(u":storage_type"_s, storage_type);
+  q.BindValue(u":expected_storage_type"_s, expected_storage_type);
+  q.BindValue(u":id"_s, id);
+  q.BindStringValue(u":lyrics"_s, expected_lyrics);
+  if (!q.Exec()) {
+    db_->ReportErrors(q);
+    return;
+  }
+
+  if (q.numRowsAffected() <= 0) {
+    qLog(Debug) << "Lyrics for song" << id << "changed or were saved elsewhere while saving them to the tags, not updating where they are stored";
+    return;
+  }
+
+  const SongList new_song_list = GetSongsById(QStringList() << QString::number(id), db);
+
+  Q_EMIT SongsLyricsChanged(new_song_list, false, false);
+
+}
+
+void CollectionBackend::UpdateSongLyricsStorageTypeAsync(const int id, const bool synced_lyrics, const QString &expected_lyrics, const Song::StorageType expected_storage_type, const Song::StorageType storage_type) {
+  QMetaObject::invokeMethod(this, "UpdateSongLyricsStorageType", Qt::QueuedConnection, Q_ARG(int, id), Q_ARG(bool, synced_lyrics), Q_ARG(QString, expected_lyrics), Q_ARG(int, static_cast<int>(expected_storage_type)), Q_ARG(int, static_cast<int>(storage_type)));
 }
 
 void CollectionBackend::UpdateLastSeen(const int directory_id, const int expire_unavailable_songs_days) {

@@ -2,6 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2012, David Sansome <me@davidsansome.com>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -50,11 +51,35 @@
 #  include "engine/chromaprinter.h"
 #endif
 
-#include <getopt.h>
+#ifdef HAVE_GETOPT_WIN
+#  define GETOPT_WIN_NO_COMPAT_MACROS
+#  include <getopt_win.h>
+#else
+#  include <getopt.h>
+#endif
 
 using namespace Qt::Literals::StringLiterals;
 
 namespace {
+
+// The arguments are wide character strings on Windows.
+// The option structs are qualified with :: instead of struct, MSVC 14.44 declares a new struct in this namespace for "struct option_w" instead of using the global one.
+#if defined(Q_OS_WIN32) && defined(HAVE_GETOPT_WIN)
+using GetOptOption = ::getopt_win_option_w;
+int GetOptLong(const int argc, wchar_t **argv, const wchar_t *optstring, const GetOptOption *long_options) { return getopt_win_long_w(argc, argv, optstring, long_options, nullptr); }
+const wchar_t *GetOptArgument() { return getopt_win_optarg_w; }
+int GetOptIndex() { return getopt_win_optind; }
+#elif defined(Q_OS_WIN32)
+using GetOptOption = ::option_w;
+int GetOptLong(const int argc, wchar_t **argv, const wchar_t *optstring, const GetOptOption *long_options) { return getopt_long_w(argc, argv, optstring, long_options, nullptr); }
+const wchar_t *GetOptArgument() { return optarg_w; }
+int GetOptIndex() { return optind; }
+#else
+using GetOptOption = ::option;
+int GetOptLong(const int argc, char **argv, const char *optstring, const GetOptOption *long_options) { return getopt_long(argc, argv, optstring, long_options, nullptr); }
+const char *GetOptArgument() { return optarg; }
+int GetOptIndex() { return optind; }
+#endif
 
 constexpr char kHelpText[] =
     "%1: strawberry [%2] [%3]\n"
@@ -101,7 +126,7 @@ constexpr char kVersionText[] = "Strawberry %1";
 CommandlineOptions::CommandlineOptions(int argc, char **argv)
     : argc_(argc),
 #ifdef Q_OS_WIN32
-      argv_(CommandLineToArgvW(GetCommandLineW(), &argc)),
+      argv_(nullptr),
 #else
       argv_(argv),
 #endif
@@ -117,7 +142,20 @@ CommandlineOptions::CommandlineOptions(int argc, char **argv)
       log_levels_(QLatin1String(logging::kDefaultLogLevels)) {
 
 #ifdef Q_OS_WIN32
-  Q_UNUSED(argv);
+  // The arguments are read with the wide character API, so they are not converted to the ANSI code page.
+  // The count is taken from the same call, the count from main() is for the arguments split by the C runtime, which can differ, for example when it expands wildcards.
+  // Options which are received from another instance are not parsed, so the command line is only read when the arguments are given.
+  argc_ = 0;
+  if (argv) {
+    int wide_argc = 0;
+    argv_ = CommandLineToArgvW(GetCommandLineW(), &wide_argc);
+    if (argv_) {
+      argc_ = wide_argc;
+    }
+    else {
+      qLog(Error) << "Failed to read the command line arguments";
+    }
+  }
 #endif
 
 #ifdef Q_OS_MACOS
@@ -147,82 +185,53 @@ void CommandlineOptions::RemoveArg(const QString &starts_with, int count) {
 
 bool CommandlineOptions::Parse() {
 
-  static const struct option kOptions[] = {
 #ifdef Q_OS_WIN32
-      {L"help", no_argument, nullptr, 'h'},
-      {L"play", no_argument, nullptr, 'p'},
-      {L"play-pause", no_argument, nullptr, 't'},
-      {L"pause", no_argument, nullptr, 'u'},
-      {L"stop", no_argument, nullptr, 's'},
-      {L"stop-after-current", no_argument, nullptr, 'q'},
-      {L"previous", no_argument, nullptr, 'r'},
-      {L"next", no_argument, nullptr, 'f'},
-      {L"volume", required_argument, nullptr, 'v'},
-      {L"volume-up", no_argument, nullptr, LongOptions::VolumeUp},
-      {L"volume-down", no_argument, nullptr, LongOptions::VolumeDown},
-      {L"volume-increase-by", required_argument, nullptr, LongOptions::VolumeIncreaseBy},
-      {L"volume-decrease-by", required_argument, nullptr, LongOptions::VolumeDecreaseBy},
-      {L"seek-to", required_argument, nullptr, LongOptions::SeekTo},
-      {L"seek-by", required_argument, nullptr, LongOptions::SeekBy},
-      {L"restart-or-previous", no_argument, nullptr, LongOptions::RestartOrPrevious },
-      {L"create", required_argument, nullptr, 'c' },
-      {L"append", no_argument, nullptr, 'a' },
-      {L"load", no_argument, nullptr, 'l'},
-      {L"play-track", required_argument, nullptr, 'k'},
-      {L"play-playlist", required_argument, nullptr, 'i'},
-      {L"show-osd", no_argument, nullptr, 'o'},
-      {L"toggle-pretty-osd", no_argument, nullptr, 'y'},
-      {L"language", required_argument, nullptr, 'g'},
-      {L"resize-window", required_argument, nullptr, 'w'},
-      {L"quiet", no_argument, nullptr, LongOptions::Quiet},
-      {L"verbose", no_argument, nullptr, LongOptions::Verbose},
-      {L"log-levels", required_argument, nullptr, LongOptions::LogLevels},
-      {L"version", no_argument, nullptr, LongOptions::Version},
-      {L"create-fingerprint", required_argument, nullptr, LongOptions::CreateFingerPrint},
-      {nullptr, 0, nullptr, 0}
+#  define OPTSTR(s) L##s
 #else
-    { "help", no_argument, nullptr, 'h' },
-    { "play", no_argument, nullptr, 'p' },
-    { "play-pause", no_argument, nullptr, 't' },
-    { "pause", no_argument, nullptr, 'u' },
-    { "stop", no_argument, nullptr, 's' },
-    { "stop-after-current", no_argument, nullptr, 'q' },
-    { "previous", no_argument, nullptr, 'r' },
-    { "next", no_argument, nullptr, 'f' },
-    { "volume", required_argument, nullptr, 'v' },
-    { "volume-up", no_argument, nullptr, LongOptions::VolumeUp },
-    { "volume-down", no_argument, nullptr, LongOptions::VolumeDown },
-    { "volume-increase-by", required_argument, nullptr, LongOptions::VolumeIncreaseBy },
-    { "volume-decrease-by", required_argument, nullptr, LongOptions::VolumeDecreaseBy },
-    { "seek-to", required_argument, nullptr, LongOptions::SeekTo },
-    { "seek-by", required_argument, nullptr, LongOptions::SeekBy },
-    { "restart-or-previous", no_argument, nullptr, LongOptions::RestartOrPrevious },
-    { "create", required_argument, nullptr, 'c' },
-    { "append", no_argument, nullptr, 'a' },
-    { "load", no_argument, nullptr, 'l' },
-    { "play-track", required_argument, nullptr, 'k' },
-    { "play-playlist", required_argument, nullptr, 'i' },
-    { "show-osd", no_argument, nullptr, 'o' },
-    { "toggle-pretty-osd", no_argument, nullptr, 'y' },
-    { "language", required_argument, nullptr, 'g' },
-    { "resize-window", required_argument, nullptr, 'w' },
-    { "quiet", no_argument, nullptr, LongOptions::Quiet },
-    { "verbose", no_argument, nullptr, LongOptions::Verbose },
-    { "log-levels", required_argument, nullptr, LongOptions::LogLevels },
-    { "version", no_argument, nullptr, LongOptions::Version },
-    { "create-fingerprint", required_argument, nullptr, LongOptions::CreateFingerPrint },
-    { nullptr, 0, nullptr, 0 }
+#  define OPTSTR(s) s
 #endif
+
+  static constexpr GetOptOption kOptions[] = {
+      { OPTSTR("help"), no_argument, nullptr, 'h' },
+      { OPTSTR("play"), no_argument, nullptr, 'p' },
+      { OPTSTR("play-pause"), no_argument, nullptr, 't' },
+      { OPTSTR("pause"), no_argument, nullptr, 'u' },
+      { OPTSTR("stop"), no_argument, nullptr, 's' },
+      { OPTSTR("stop-after-current"), no_argument, nullptr, 'q' },
+      { OPTSTR("previous"), no_argument, nullptr, 'r' },
+      { OPTSTR("next"), no_argument, nullptr, 'f' },
+      { OPTSTR("volume"), required_argument, nullptr, 'v' },
+      { OPTSTR("volume-up"), no_argument, nullptr, LongOptions::VolumeUp },
+      { OPTSTR("volume-down"), no_argument, nullptr, LongOptions::VolumeDown },
+      { OPTSTR("volume-increase-by"), required_argument, nullptr, LongOptions::VolumeIncreaseBy },
+      { OPTSTR("volume-decrease-by"), required_argument, nullptr, LongOptions::VolumeDecreaseBy },
+      { OPTSTR("seek-to"), required_argument, nullptr, LongOptions::SeekTo },
+      { OPTSTR("seek-by"), required_argument, nullptr, LongOptions::SeekBy },
+      { OPTSTR("restart-or-previous"), no_argument, nullptr, LongOptions::RestartOrPrevious },
+      { OPTSTR("create"), required_argument, nullptr, 'c' },
+      { OPTSTR("append"), no_argument, nullptr, 'a' },
+      { OPTSTR("load"), no_argument, nullptr, 'l' },
+      { OPTSTR("play-track"), required_argument, nullptr, 'k' },
+      { OPTSTR("play-playlist"), required_argument, nullptr, 'i' },
+      { OPTSTR("show-osd"), no_argument, nullptr, 'o' },
+      { OPTSTR("toggle-pretty-osd"), no_argument, nullptr, 'y' },
+      { OPTSTR("language"), required_argument, nullptr, 'g' },
+      { OPTSTR("resize-window"), required_argument, nullptr, 'w' },
+      { OPTSTR("quiet"), no_argument, nullptr, LongOptions::Quiet },
+      { OPTSTR("verbose"), no_argument, nullptr, LongOptions::Verbose },
+      { OPTSTR("log-levels"), required_argument, nullptr, LongOptions::LogLevels },
+      { OPTSTR("version"), no_argument, nullptr, LongOptions::Version },
+      { OPTSTR("create-fingerprint"), required_argument, nullptr, LongOptions::CreateFingerPrint },
+      { nullptr, 0, nullptr, 0 }
   };
 
   // Parse the arguments
   bool ok = false;
   Q_FOREVER {
-#ifdef Q_OS_WIN32
-    int c = getopt_long(argc_, argv_, L"hptusqrfv:c:alk:i:oyg:w:", kOptions, nullptr);
-#else
-    int c = getopt_long(argc_, argv_, "hptusqrfv:c:alk:i:oyg:w:", kOptions, nullptr);
-#endif
+    const int c = GetOptLong(argc_, argv_, OPTSTR("hptusqrfv:c:alk:i:oyg:w:"), kOptions);
+    const auto *option_argument = GetOptArgument();
+
+#undef OPTSTR
 
     // End of the options
     if (c == -1) break;
@@ -294,11 +303,11 @@ bool CommandlineOptions::Parse() {
         break;
       case 'i':
         player_action_ = PlayerAction::PlayPlaylist;
-        playlist_name_ = OptArgToString(optarg);
+        playlist_name_ = OptArgToString(option_argument);
         break;
       case 'c':
         url_list_action_ = UrlListAction::CreateNew;
-        playlist_name_ = OptArgToString(optarg);
+        playlist_name_ = OptArgToString(option_argument);
         break;
       case 'a':
         url_list_action_ = UrlListAction::Append;
@@ -313,7 +322,7 @@ bool CommandlineOptions::Parse() {
         toggle_pretty_osd_ = true;
         break;
       case 'g':
-        language_ = OptArgToString(optarg);
+        language_ = OptArgToString(option_argument);
         break;
       case LongOptions::VolumeUp:
         volume_modifier_ = +4;
@@ -328,7 +337,7 @@ bool CommandlineOptions::Parse() {
         log_levels_ = u"3"_s;
         break;
       case LongOptions::LogLevels:
-        log_levels_ = OptArgToString(optarg);
+        log_levels_ = OptArgToString(option_argument);
         break;
       case LongOptions::Version:{
         QString version_text = QString::fromUtf8(kVersionText).arg(QLatin1String(STRAWBERRY_VERSION_DISPLAY));
@@ -336,27 +345,27 @@ bool CommandlineOptions::Parse() {
         std::exit(0);
       }
       case 'v':
-        set_volume_ = OptArgToString(optarg).toInt(&ok);
+        set_volume_ = OptArgToString(option_argument).toInt(&ok);
         if (!ok) set_volume_ = -1;
         break;
 
       case LongOptions::VolumeIncreaseBy:
-        volume_modifier_ = OptArgToString(optarg).toInt(&ok);
+        volume_modifier_ = OptArgToString(option_argument).toInt(&ok);
         if (!ok) volume_modifier_ = 0;
         break;
 
       case LongOptions::VolumeDecreaseBy:
-        volume_modifier_ = -OptArgToString(optarg).toInt(&ok);
+        volume_modifier_ = -OptArgToString(option_argument).toInt(&ok);
         if (!ok) volume_modifier_ = 0;
         break;
 
       case LongOptions::SeekTo:
-        seek_to_ = OptArgToString(optarg).toInt(&ok);
+        seek_to_ = OptArgToString(option_argument).toInt(&ok);
         if (!ok) seek_to_ = -1;
         break;
 
       case LongOptions::SeekBy:
-        seek_by_ = OptArgToString(optarg).toInt(&ok);
+        seek_by_ = OptArgToString(option_argument).toInt(&ok);
         if (!ok) seek_by_ = 0;
         break;
 
@@ -365,19 +374,19 @@ bool CommandlineOptions::Parse() {
         break;
 
       case 'k':
-        play_track_at_ = OptArgToString(optarg).toInt(&ok);
+        play_track_at_ = OptArgToString(option_argument).toInt(&ok);
         if (!ok) play_track_at_ = -1;
         break;
 
       case 'w':
-        window_size_ = OptArgToString(optarg);
+        window_size_ = OptArgToString(option_argument);
         player_action_ = PlayerAction::ResizeWindow;
         break;
 
       case LongOptions::CreateFingerPrint:{
 #ifdef HAVE_CHROMAPRINT
         gst_init(nullptr, nullptr);
-        Chromaprinter chromaprinter(OptArgToString(optarg));
+        Chromaprinter chromaprinter(OptArgToString(option_argument));
         const QString fingerprint = chromaprinter.CreateFingerprint();
         if (!fingerprint.isEmpty()) {
           std::cout << fingerprint.toLocal8Bit().toStdString() << std::endl;
@@ -393,7 +402,7 @@ bool CommandlineOptions::Parse() {
   }
 
   // Get any filenames or URLs following the arguments
-  for (int i = optind; i < argc_; ++i) {
+  for (int i = GetOptIndex(); i < argc_; ++i) {
     const QString value = DecodeName(argv_[i]);
     QFileInfo fileinfo(value);
     if (fileinfo.exists()) {

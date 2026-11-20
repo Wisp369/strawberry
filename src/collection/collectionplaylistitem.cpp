@@ -23,9 +23,7 @@
 #include <QUrl>
 #include <QUuid>
 
-#include "core/logging.h"
 #include "collectionplaylistitem.h"
-#include "tagreader/tagreaderclient.h"
 
 class SqlRow;
 
@@ -33,7 +31,7 @@ CollectionPlaylistItem::CollectionPlaylistItem(const Song::Source source, const 
   song_.set_source(source);
 }
 
-CollectionPlaylistItem::CollectionPlaylistItem(const Song &song) : PlaylistItem(song.source()), song_(song) {}
+CollectionPlaylistItem::CollectionPlaylistItem(const Song &song, const bool signal) : PlaylistItem(song.source(), QUuid(), signal), song_(song) {}
 
 bool CollectionPlaylistItem::InitFromQuery(const SqlRow &query) {
 
@@ -53,22 +51,7 @@ bool CollectionPlaylistItem::InitFromQuery(const SqlRow &query) {
 
 }
 
-Song CollectionPlaylistItem::Reload() {
-
-  if (!song_.url().isLocalFile()) return Song();
-
-  Song result = song_;
-  const TagReaderResult tag_result = TagReaderClient::Instance()->ReadFileBlocking(result.url().toLocalFile(), &result);
-  if (!tag_result.success()) {
-    qLog(Error) << "Could not reload file" << result.url() << tag_result.error_string();
-    return Song();
-  }
-
-  return result;
-
-}
-
-QVariant CollectionPlaylistItem::DatabaseValue(const DatabaseColumn database_column) const {
+QVariant CollectionPlaylistItem::DatabaseValue(DatabaseColumn database_column) const {
 
   switch (database_column) {
     case DatabaseColumn::CollectionId:

@@ -2,7 +2,18 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="et_EE" sourcelanguage="en-US">
   <context>
-    <name>About</name>
+    <name>ASXParser</name>
+    <message>
+      <source>ASX playlist is too large</source>
+      <translation>ASX-esitusloend on liiga pikk</translation>
+    </message>
+    <message>
+      <source>Failed to write ASX playlist</source>
+      <translation>ASX-esitusloendi salvestamine ei õnnestunud</translation>
+    </message>
+  </context>
+  <context>
+    <name>AboutDialog</name>
     <message>
       <source>About</source>
       <translation>Rakenduse teave</translation>
@@ -37,7 +48,7 @@
     </message>
     <message>
       <source>You can sponsor the author on %1 or %2. You can also make a one-time payment through %3.</source>
-      <translation>Võid toetada autorit saidis %1 või %2. Samuti on võimalik ühekordne makse %3 kaudu.</translation>
+      <translation>Võid toetada autorit saidis %1 või %2. Samuti on võimalik ühekordne toetus %3 teenuse kaudu.</translation>
     </message>
     <message>
       <source>Author and maintainer</source>
@@ -62,6 +73,36 @@
     <message>
       <source>Thanks to all the other Amarok and Clementine contributors.</source>
       <translation>Täname kõiki teisi Amaroki ja Clementine'i kaasautoreid.</translation>
+    </message>
+  </context>
+  <context>
+    <name>AcoustidClient</name>
+    <message>
+      <source>Missing AcoustID API key</source>
+      <translation>AcoustID API-võti on puudu</translation>
+    </message>
+  </context>
+  <context>
+    <name>AcoustidSettingsPage</name>
+    <message>
+      <source>AcoustID</source>
+      <translation>AcoustID</translation>
+    </message>
+    <message>
+      <source>AcoustID is used to identify songs by their audio fingerprint when fetching tags.</source>
+      <translation>AcoustID on kasutusel siltide täitmise ajal lugude tuvastamiseks sõrmejäljestamise abil.</translation>
+    </message>
+    <message>
+      <source>API Credentials</source>
+      <translation>API autentimistunnused</translation>
+    </message>
+    <message>
+      <source>Use custom API Key</source>
+      <translation>Kasuta oma API-võtit</translation>
+    </message>
+    <message>
+      <source>API key</source>
+      <translation>API-võti</translation>
     </message>
   </context>
   <context>
@@ -257,7 +298,7 @@
     </message>
     <message>
       <source>%1 transferred</source>
-      <translation>%1 üle kantud</translation>
+      <translation>%1 on üle tõstetud</translation>
     </message>
     <message>
       <source>Export finished</source>
@@ -339,11 +380,11 @@
     </message>
     <message>
       <source>Turbine</source>
-      <translation>Turbine</translation>
+      <translation>Turbiin</translation>
     </message>
     <message>
       <source>Sonogram</source>
-      <translation>Sonogram</translation>
+      <translation>Sonogramm</translation>
     </message>
     <message>
       <source>WaveRubber</source>
@@ -361,20 +402,16 @@
       <translation>Stiil</translation>
     </message>
     <message>
-      <source>Use system theme icons</source>
-      <translation>Kasuta süsteemi teema ikoone</translation>
-    </message>
-    <message>
       <source>Tabbar colors</source>
       <translation>Kaardiriba värvid</translation>
     </message>
     <message>
       <source>&amp;Use the system default color</source>
-      <translation>&amp;Kasuta süsteemi vaikevärvi</translation>
+      <translation>&amp;Kasuta süsteemi vaikimisi värvi</translation>
     </message>
     <message>
       <source>Use custom color</source>
-      <translation>Kasuta kohandatud värvi</translation>
+      <translation>Kasuta sinu määratud värvi</translation>
     </message>
     <message>
       <source>Use gradient background</source>
@@ -454,7 +491,7 @@
     </message>
     <message>
       <source>Blur amount</source>
-      <translation>Hägustuse hulk</translation>
+      <translation>Hägustuse määr</translation>
     </message>
     <message>
       <source>0px</source>
@@ -513,12 +550,104 @@
       <translation>Vali esitusloendis esitatatava loo värv:</translation>
     </message>
     <message>
+      <source>Window</source>
+      <translation>Aken</translation>
+    </message>
+    <message>
+      <source>Window text</source>
+      <translation>Akna tekst</translation>
+    </message>
+    <message>
+      <source>Base</source>
+      <translation>Baasvärv</translation>
+    </message>
+    <message>
+      <source>Alternate base</source>
+      <translation>Alternatiivne baasvärv</translation>
+    </message>
+    <message>
+      <source>Tooltip base</source>
+      <translation>Kohtvihje baasvärv</translation>
+    </message>
+    <message>
+      <source>Tooltip text</source>
+      <translation>Kohtvihje tekst</translation>
+    </message>
+    <message>
+      <source>Placeholder text</source>
+      <translation>Kohatäitja tekst</translation>
+    </message>
+    <message>
+      <source>Text</source>
+      <translation>Tekst</translation>
+    </message>
+    <message>
+      <source>Button</source>
+      <translation>Nupp</translation>
+    </message>
+    <message>
+      <source>Button text</source>
+      <translation>Nupu tekst</translation>
+    </message>
+    <message>
+      <source>Bright text</source>
+      <translation>Ere tekst</translation>
+    </message>
+    <message>
+      <source>Select color</source>
+      <translation>Vali värv</translation>
+    </message>
+    <message>
       <source>Select background image</source>
       <translation>Vali taustpilt</translation>
     </message>
     <message>
-      <source>You need to restart Strawberry for this setting to take affect.</source>
-      <translation>Selle seadistuse jõustumiseks pead Strawberry uuesti käivitama.</translation>
+      <source>Colors</source>
+      <translation>Värvid</translation>
+    </message>
+    <message>
+      <source>&amp;Use the system default color set</source>
+      <translation>&amp;Kasuta süsteemi vaikimisi värvikomplekti</translation>
+    </message>
+    <message>
+      <source>Use a custom color set</source>
+      <translation>Kasuta enda koostatud värvikomplekti</translation>
+    </message>
+    <message>
+      <source>Set a custom color set suitable for a dark theme</source>
+      <translation>Seadista enda koostatud värvikomplekt, mis sobib tumeda kujunduse jaoks</translation>
+    </message>
+    <message>
+      <source>Dark mode</source>
+      <translation>Tume kujundus</translation>
+    </message>
+    <message>
+      <source>Reset the custom color set to the system default colors</source>
+      <translation>Lähtesta enda koostatud värvikomplekt ja kasuta süsteemi vaikimisi valikut</translation>
+    </message>
+    <message>
+      <source>Reset to default</source>
+      <translation>Lähtesta vaikimisi väärtusteks</translation>
+    </message>
+    <message>
+      <source>You might need to restart Strawberry for this setting to fully apply</source>
+      <translation>Selle seadistuse täismahus jõustumiseks pead ilmselt Strawberry uuesti käivitama</translation>
+    </message>
+    <message>
+      <source>You need to restart Strawberry for this setting to take affect</source>
+      <translation>Selle seadistuse jõustumiseks pead Strawberry uuesti käivitama</translation>
+    </message>
+    <message>
+      <source>System icons</source>
+      <translation>Süsteemiikoonid</translation>
+    </message>
+    <message>
+      <source>Changing colors is only supported with some styles</source>
+      <translation>Värvide muutmine on toetatud vaid mõnede stiilide puhul</translation>
+    </message>
+    <message>
+      <source>Dark colors</source>
+      <translation>Tumedad värvid</translation>
     </message>
   </context>
   <context>
@@ -693,11 +822,27 @@
     </message>
     <message>
       <source>Fade out on pause / fade in on resume</source>
-      <translation>Kasuta pausimisel ja jätkamisel hajumist</translation>
+      <translation>Kasuta peatamisel ja jätkamisel hajumist</translation>
     </message>
     <message>
       <source>You need to restart Strawberry for this setting to take affect</source>
       <translation>Selle sätte jõustumiseks peab Strawberry taaskäivitama</translation>
+    </message>
+    <message>
+      <source>Map the volume slider to a decibel scale so that perceived loudness changes evenly. Each 1% step equals 0.5 dB, 100% is 0 dB and 0% is silence.</source>
+      <translation>Seosta helitugevuse liugurnupp detsibellipõhise skaalaga nii, et tajutav helitugevus muutuks ühtlaselt. Iga 1% samm vastab 0,5 dB-le, 100% on 0 dB ja 0% on vaikus.</translation>
+    </message>
+    <message>
+      <source>Exponential volume scaling</source>
+      <translation>Helivaljuse skaleerimine eksponentsiaalselt</translation>
+    </message>
+    <message>
+      <source>Device warm-up</source>
+      <translation>Seadme ettevalmistusaeg</translation>
+    </message>
+    <message>
+      <source>Delay between opening the audio device and starting playback, to avoid the start of the track being cut off while the device (DAC) is still becoming ready.  Set to 0 to disable.</source>
+      <translation>Aeg heliseadme avamise ja taasesituse alusetamise vahel. Mõeldud vältimaks olukorda, kus loo algus jääb esitamata, sest seade (DAC) on veel valmendumas. 0 lülitab selle seadistuse väja.</translation>
     </message>
   </context>
   <context>
@@ -852,6 +997,10 @@
     <message>
       <source>Error while setting CDDA device to pause state.</source>
       <translation>Viga CDDA seadme peatatud olekusse seadmisel.</translation>
+    </message>
+    <message>
+      <source>The &apos;track&apos; format is not supported by GStreamer.</source>
+      <translation>GStreamer ei toeta &apos;loo&apos; vormingut.</translation>
     </message>
     <message>
       <source>Error while querying CDDA tracks.</source>
@@ -1029,10 +1178,10 @@
     </message>
   </context>
   <context>
-    <name>CollectionLibrary</name>
+    <name>CollectionManager</name>
     <message>
-      <source>Support for sort tags artist, album, album artist, title, composer, and performer</source>
-      <translation>Esitaja, albumi, albumi esitaja, pealkirja, helilooja ja esineja sortimise siltide tugi</translation>
+      <source>Support for sort tags artist, album, album artist, title, composer and performer</source>
+      <translation>Esitaja, albumi, albumi esitaja, pealkirja, helilooja ja esineja järjestuse siltide tugi</translation>
     </message>
     <message>
       <source>Saving playcounts and ratings</source>
@@ -1086,7 +1235,7 @@
     </message>
     <message>
       <source>Song fingerprinting and tracking</source>
-      <translation>Sõrmejäljesta ja jälgi lugusi</translation>
+      <translation>Sõrmejäljesta ja jälgi lugusid</translation>
     </message>
     <message>
       <source>Mark disappeared songs unavailable</source>
@@ -1212,15 +1361,7 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     </message>
   </context>
   <context>
-    <name>CollectionView</name>
-    <message>
-      <source>Your collection is empty!</source>
-      <translation>Su muusikakogu on tühi!</translation>
-    </message>
-    <message>
-      <source>Click here to add some music</source>
-      <translation>Muusika lisamiseks klõpsa siin</translation>
-    </message>
+    <name>CollectionTreeView</name>
     <message>
       <source>Append to current playlist</source>
       <translation>Lisa praegusesse esitusloendisse</translation>
@@ -1245,6 +1386,17 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
       <source>Search for this</source>
       <translation>Otsi seda</translation>
     </message>
+  </context>
+  <context>
+    <name>CollectionView</name>
+    <message>
+      <source>Your collection is empty!</source>
+      <translation>Su muusikakogu on tühi!</translation>
+    </message>
+    <message>
+      <source>Click here to add some music</source>
+      <translation>Muusika lisamiseks klõpsa siin</translation>
+    </message>
     <message>
       <source>Organize files...</source>
       <translation>Korrasta faile...</translation>
@@ -1259,7 +1411,7 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     </message>
     <message>
       <source>Edit track information...</source>
-      <translation>Muuda loo infot...</translation>
+      <translation>Muuda loo teavet...</translation>
     </message>
     <message>
       <source>Edit tracks information...</source>
@@ -1667,7 +1819,7 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     </message>
     <message>
       <source>Covers from %1</source>
-      <translation>Kaanepildid teenuselt %1</translation>
+      <translation>Kaanepildid teenusest %1</translation>
     </message>
     <message>
       <source>Total network requests made</source>
@@ -1734,7 +1886,7 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     </message>
     <message>
       <source>Filename:</source>
-      <translation>Faili nimi:</translation>
+      <translation>Failinimi:</translation>
     </message>
     <message>
       <source>Pattern</source>
@@ -1750,7 +1902,7 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     </message>
     <message>
       <source>Lowercase filename</source>
-      <translation>Väiketähtedega failinimi</translation>
+      <translation>Väiketähtedes failinimi</translation>
     </message>
     <message>
       <source>Replace spaces with dashes</source>
@@ -1799,6 +1951,22 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     <message>
       <source>Embedded album cover art (%1)</source>
       <translation>Albumi lõimitud kaanepilt (%1)</translation>
+    </message>
+    <message>
+      <source>API Credentials</source>
+      <translation>API autentimistunnused</translation>
+    </message>
+    <message>
+      <source>Use custom API credentials</source>
+      <translation>Kasuta oma autentimistunnuseid</translation>
+    </message>
+    <message>
+      <source>Client ID</source>
+      <translation>Klienditunnus</translation>
+    </message>
+    <message>
+      <source>Client secret</source>
+      <translation>Kliendi saladus</translation>
     </message>
   </context>
   <context>
@@ -2041,10 +2209,17 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     </message>
   </context>
   <context>
+    <name>DiscogsCoverProvider</name>
+    <message>
+      <source>Missing Discogs client ID and/or client secret</source>
+      <translation>Discogsi klienditunnus ja/või kliendisaladus on puudu</translation>
+    </message>
+  </context>
+  <context>
     <name>DiscordRichPresence</name>
     <message>
       <source>on </source>
-      <translation type="unfinished">on </translation>
+      <translation>teenuses </translation>
     </message>
   </context>
   <context>
@@ -2071,10 +2246,64 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     </message>
   </context>
   <context>
-    <name>EditTagDialog</name>
+    <name>LyricsTab</name>
+    <message>
+      <source>Complete lyrics automatically</source>
+      <translation>Täida laulusõnad automaatselt</translation>
+    </message>
+    <message>
+      <source>Lyrics</source>
+      <translation>Laulusõnad</translation>
+    </message>
+  </context>
+  <context>
+    <name>SongEditor</name>
+    <message>
+      <source>(different across multiple songs)</source>
+      <translation>(erinev eri lugude puhul)</translation>
+    </message>
+    <message>
+      <source>Lyrics</source>
+      <translation>Laulusõnad</translation>
+    </message>
+    <message>
+      <source>Previous</source>
+      <translation>Eelmine</translation>
+    </message>
+    <message>
+      <source>Next</source>
+      <translation>Järgmine</translation>
+    </message>
+    <message>
+      <source>Saving tracks</source>
+      <translation>Lugude salvestamine</translation>
+    </message>
+    <message>
+      <source>Could not write metadata to %1</source>
+      <translation>Metaandmete salvestamine faili „%1“ ei õnnestunud</translation>
+    </message>
+    <message>
+      <source>Could not write metadata to %1: %2</source>
+      <translation>Metaandmete salvestamine faili „%1“ ei õnnestunud: %2</translation>
+    </message>
+    <message>
+      <source>Loading tracks</source>
+      <translation>Radade laadimine</translation>
+    </message>
+    <message>
+      <source>loading...</source>
+      <translation>laadimine...</translation>
+    </message>
+    <message>
+      <source>Not found.</source>
+      <translation>Ei leitud.</translation>
+    </message>
+  </context>
+  <context>
+    <name>TagEditor</name>
     <message>
       <source>Edit track information</source>
-      <translation>Muuda loo infot</translation>
+      <translation>Muuda loo teavet</translation>
     </message>
     <message>
       <source>Summary</source>
@@ -2139,7 +2368,7 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     </message>
     <message>
       <source>Filename</source>
-      <translation>Faili nimi</translation>
+      <translation>Failinimi</translation>
     </message>
     <message>
       <source>Art Unset</source>
@@ -2303,7 +2532,7 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     </message>
     <message>
       <source>Cover from %1</source>
-      <translation>Kaanepilt teenuselt %1</translation>
+      <translation>Kaanepilt allikast %1</translation>
     </message>
     <message>
       <source>Cover art not set</source>
@@ -2632,7 +2861,7 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     </message>
     <message>
       <source>Edit track information...</source>
-      <translation>Muuda loo infot...</translation>
+      <translation>Muuda loo teavet...</translation>
     </message>
     <message>
       <source>Show in file browser...</source>
@@ -2671,7 +2900,7 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     </message>
     <message>
       <source>Edit track information...</source>
-      <translation>Muuda loo infot...</translation>
+      <translation>Muuda loo teavet...</translation>
     </message>
     <message>
       <source>Show in file browser...</source>
@@ -2725,6 +2954,13 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     <message>
       <source>An error occurred loading the iTunes database</source>
       <translation>iTunesi andmebaasi laadimisel tekkis viga</translation>
+    </message>
+  </context>
+  <context>
+    <name>GeniusLyricsProvider</name>
+    <message>
+      <source>Missing Genius client ID and/or client secret</source>
+      <translation>Geniuse klienditunnus ja/või kliendisaladus on puudu</translation>
     </message>
   </context>
   <context>
@@ -3002,6 +3238,10 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
       <source>Separate albums by grouping tag</source>
       <translation>Eralda albumid rühmitamise sildi järgi</translation>
     </message>
+    <message>
+      <source>Original year - Album - Disc</source>
+      <translation>Algne aasta - album - plaat</translation>
+    </message>
   </context>
   <context>
     <name>GstEngine</name>
@@ -3011,77 +3251,11 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     </message>
   </context>
   <context>
-    <name>LastFMImport</name>
-    <message>
-      <source>Missing username, please login to last.fm first!</source>
-      <translation>Kasutajanimi puudub, logi esmalt last.fm-i sisse!</translation>
-    </message>
-  </context>
-  <context>
-    <name>LastFMImportDialog</name>
-    <message>
-      <source>Import data from last.fm</source>
-      <translation>Impordi last.fm andmed</translation>
-    </message>
-    <message>
-      <source>Choose data to import from last.fm</source>
-      <translation>Vali andmed last.fm saidist importimiseks</translation>
-    </message>
-    <message>
-      <source>Last played</source>
-      <translation>Viimati esitatud</translation>
-    </message>
-    <message>
-      <source>Play counts</source>
-      <translation>Esituskordi</translation>
-    </message>
-    <message>
-      <source>Warning: Play counts and last played from last.fm will completely replace the same data for the matched songs. Play counts will replace the data based on artist and song title for the same albums! Please backup your database before you start.</source>
-      <translation>Hoiatus: Esituskordade ja viimati esitatud lugude statistika saidilt last.fm asendab täielikult samad andmed vastega lugude jaoks. Andmed asendatakse sama albumi esitaja ja loo pealkirja järgi! Enne alustamist varunda oma andmebaas.</translation>
-    </message>
-    <message>
-      <source>Go!</source>
-      <translation>Mine!</translation>
-    </message>
-    <message>
-      <source>Close</source>
-      <translation>Sulge</translation>
-    </message>
-    <message>
-      <source>Cancel</source>
-      <translation>Tühista</translation>
-    </message>
-    <message>
-      <source>Receiving initial data from last.fm...</source>
-      <translation>Algandmete vastuvõtmine teenusest last.fm...</translation>
-    </message>
-    <message>
-      <source>Receiving playcount for %1 songs and last played for %2 songs.</source>
-      <translation>Esituskordade vastuvõtmine %1 loo jaoks ja viimati esitamine %2 loo jaoks.</translation>
-    </message>
-    <message>
-      <source>Receiving last played for %1 songs.</source>
-      <translation>%1 loo viimati esitamise vastuvõtmine.</translation>
-    </message>
-    <message>
-      <source>Receiving playcounts for %1 songs.</source>
-      <translation>%1 loo esituskorra vastuvõtmine.</translation>
-    </message>
-    <message>
-      <source>Playcounts for %1 songs and last played for %2 songs received.</source>
-      <translation>%1 loo esituskorrad ja %2 loo viimati esitamised on vastu võetud.</translation>
-    </message>
-    <message>
-      <source>Last played for %1 songs received.</source>
-      <translation>Viimati esitamine %1 loole vastu võetud.</translation>
-    </message>
-    <message>
-      <source>Playcounts for %1 songs received.</source>
-      <translation>%1 loo esituskorrad on vastu võetud.</translation>
-    </message>
-  </context>
-  <context>
     <name>LastFMScrobbler</name>
+    <message>
+      <source>Missing Last.fm API key and/or API secret</source>
+      <translation>Last.fm-i API-võti ja/või API-saladus on puudu</translation>
+    </message>
     <message>
       <source>%1 Scrobbler Authentication</source>
       <translation>%1 kraasija autentimine</translation>
@@ -3116,6 +3290,13 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     </message>
   </context>
   <context>
+    <name>LastFmCoverProvider</name>
+    <message>
+      <source>Missing Last.fm API key and/or API secret</source>
+      <translation>Last.fm-i API-võti ja/või API-saladus on puudu</translation>
+    </message>
+  </context>
+  <context>
     <name>LastPlayedItemDelegate</name>
     <message>
       <source>Never</source>
@@ -3131,6 +3312,10 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
   </context>
   <context>
     <name>ListenBrainzScrobbler</name>
+    <message>
+      <source>Missing ListenBrainz client ID and/or client secret</source>
+      <translation>ListenBrainzi API-võti ja/või API-saladus on puudu</translation>
+    </message>
     <message>
       <source>Unable to scrobble %1 - %2 because of error: %3</source>
       <translation>%1 kraasimine ei õnnestunud - %2 põhjuseks: %3</translation>
@@ -3212,6 +3397,22 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     <message>
       <source>Authentication failed</source>
       <translation>Autentimine ebaõnnestus</translation>
+    </message>
+    <message>
+      <source>API Credentials</source>
+      <translation>API autentimistunnused</translation>
+    </message>
+    <message>
+      <source>Use custom API credentials</source>
+      <translation>Kasuta oma autentimistunnuseid</translation>
+    </message>
+    <message>
+      <source>Client ID</source>
+      <translation>Klienditunnus</translation>
+    </message>
+    <message>
+      <source>Client secret</source>
+      <translation>Kliendi saladus</translation>
     </message>
   </context>
   <context>
@@ -3306,7 +3507,7 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     </message>
     <message>
       <source>Edit track information...</source>
-      <translation>Muuda loo infot...</translation>
+      <translation>Muuda loo teavet...</translation>
     </message>
     <message>
       <source>Ctrl+E</source>
@@ -3326,7 +3527,7 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     </message>
     <message>
       <source>&amp;Settings...</source>
-      <translation>&amp;Seadistused...</translation>
+      <translation>&amp;Seaded...</translation>
     </message>
     <message>
       <source>Ctrl+P</source>
@@ -3343,10 +3544,6 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     <message>
       <source>S&amp;huffle playlist</source>
       <translation>Sega esitusloend</translation>
-    </message>
-    <message>
-      <source>Ctrl+H</source>
-      <translation>Ctrl+H</translation>
     </message>
     <message>
       <source>&amp;Add file...</source>
@@ -3499,10 +3696,6 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     <message>
       <source>Show sidebar</source>
       <translation>Kuva külgriba</translation>
-    </message>
-    <message>
-      <source>Import data from last.fm...</source>
-      <translation>Impordi last.fm andmed...</translation>
     </message>
     <message>
       <source>Context</source>
@@ -3736,6 +3929,26 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
       <source>Collection rescan notice</source>
       <translation>Muusikakogu uuesti skaneerimise teade</translation>
     </message>
+    <message>
+      <source>Ctrl+Shift+H</source>
+      <translation>Ctrl+Shift+H</translation>
+    </message>
+    <message>
+      <source>Go to last playlist tab</source>
+      <translation>Ava viimane esitusloendi vahekaart</translation>
+    </message>
+    <message>
+      <source>Go to active playlist tab</source>
+      <translation>Ava aktiivne esitusloendi vahekaart</translation>
+    </message>
+    <message>
+      <source>Close current playlist tab</source>
+      <translation>Sulge praegune esitusloendi vahekaart</translation>
+    </message>
+    <message>
+      <source>Ctrl+B</source>
+      <translation type="unfinished">Ctrl+B</translation>
+    </message>
   </context>
   <context>
     <name>MessageDialog</name>
@@ -3756,25 +3969,10 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     </message>
   </context>
   <context>
-    <name>MoodbarProxyStyle</name>
-    <message>
-      <source>Show moodbar</source>
-      <translation>Kuva tujuriba</translation>
-    </message>
-    <message>
-      <source>Moodbar style</source>
-      <translation>Meeleoluriba stiil</translation>
-    </message>
-  </context>
-  <context>
     <name>MoodbarSettingsPage</name>
     <message>
       <source>Moodbar</source>
       <translation>Meeleoluriba</translation>
-    </message>
-    <message>
-      <source>Show a moodbar in the track progress bar</source>
-      <translation>Kuva loo edenemisribal meeleoluriba</translation>
     </message>
     <message>
       <source>Moodbar style</source>
@@ -3783,10 +3981,6 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     <message>
       <source>Save the .mood files directly in the songs folders</source>
       <translation>Salvesta .mood failid lugude kaustadesse</translation>
-    </message>
-    <message>
-      <source>Enabled</source>
-      <translation>Lubatud</translation>
     </message>
   </context>
   <context>
@@ -3824,6 +4018,13 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     </message>
   </context>
   <context>
+    <name>MusixmatchLyricsProvider</name>
+    <message>
+      <source>Missing Musixmatch client ID and/or client secret</source>
+      <translation>Musixmatchi klienditunnus ja/või kliendisaladus on puudu</translation>
+    </message>
+  </context>
+  <context>
     <name>NetworkProxySettingsPage</name>
     <message>
       <source>Network Proxy</source>
@@ -3831,7 +4032,7 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     </message>
     <message>
       <source>&amp;Use the system proxy settings</source>
-      <translation>&amp;Kasuta süsteemi puhverserveri seadistusi</translation>
+      <translation>&amp;Kasuta süsteemi puhverserveri seadeid</translation>
     </message>
     <message>
       <source>Direct internet connection</source>
@@ -3868,6 +4069,10 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     <message>
       <source>Use proxy settings for streaming</source>
       <translation>Kasuta voogesituseks puhverserveri seadistusi</translation>
+    </message>
+    <message>
+      <source>Only HTTP proxy is supported for streaming.</source>
+      <translation>Voogedastuse kontekstis on toetatud vaid HTTP-proksi.</translation>
     </message>
   </context>
   <context>
@@ -4125,6 +4330,18 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
   <context>
     <name>OAuthenticator</name>
     <message>
+      <source>Missing client ID</source>
+      <translation>Klienditunnus on puudu</translation>
+    </message>
+    <message>
+      <source>Missing client secret</source>
+      <translation>Kliendisaladus on puudu</translation>
+    </message>
+    <message>
+      <source>Invalid redirect URL</source>
+      <translation>Vigane aadress edasisuunamiseks</translation>
+    </message>
+    <message>
       <source>Authentication</source>
       <translation>Autentimine</translation>
     </message>
@@ -4192,6 +4409,14 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
       <translation>Helivaljus %1%</translation>
     </message>
     <message>
+      <source>Muted</source>
+      <translation type="unfinished">Muted</translation>
+    </message>
+    <message>
+      <source>Unmuted</source>
+      <translation type="unfinished">Unmuted</translation>
+    </message>
+    <message>
       <source>Don&apos;t shuffle</source>
       <translation>Juhuesitus väljas</translation>
     </message>
@@ -4232,8 +4457,19 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
       <translation>Lõpeta pärast iga lugu</translation>
     </message>
     <message>
-      <source>Intro tracks</source>
-      <translation>Introd</translation>
+      <source>Scan tracks</source>
+      <translation type="unfinished">Scan tracks</translation>
+    </message>
+  </context>
+  <context>
+    <name>OpenTidalCoverProvider</name>
+    <message>
+      <source>Missing OpenTidal client ID and/or client secret.</source>
+      <translation>OpenTidali klienditunnus ja/või kliendisaladus on puudu.</translation>
+    </message>
+    <message>
+      <source>Authentication failed: %1</source>
+      <translation>Autentimine ei õnnestunud: %1</translation>
     </message>
   </context>
   <context>
@@ -4568,7 +4804,7 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     </message>
     <message>
       <source>File Name (without path)</source>
-      <translation>Faili nimi (asukohata)</translation>
+      <translation>Failinimi (asukohata)</translation>
     </message>
     <message>
       <source>File Size</source>
@@ -4685,6 +4921,22 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     <message>
       <source>&amp;Lock rating</source>
       <translation>&amp;Lukusta hinnang</translation>
+    </message>
+    <message>
+      <source>Sor&amp;t</source>
+      <translation>Järjes&amp;ta</translation>
+    </message>
+    <message>
+      <source>&amp;Ascending</source>
+      <translation>&amp;Kasvav</translation>
+    </message>
+    <message>
+      <source>&amp;Descending</source>
+      <translation>Ka&amp;hanev</translation>
+    </message>
+    <message>
+      <source>&amp;Clear sorting</source>
+      <translation>&amp;Eemalda järjestus</translation>
     </message>
     <message>
       <source>&amp;Align text</source>
@@ -4894,10 +5146,6 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
       <translation>Peata pärast iga lugu</translation>
     </message>
     <message>
-      <source>Intro tracks</source>
-      <translation>Introd</translation>
-    </message>
-    <message>
       <source>Don&apos;t shuffle</source>
       <translation>Juhuesitus väljas</translation>
     </message>
@@ -4916,6 +5164,10 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     <message>
       <source>Shuffle grouping</source>
       <translation>Rühmitamine juhuesitus</translation>
+    </message>
+    <message>
+      <source>Scan tracks</source>
+      <translation type="unfinished">Scan tracks</translation>
     </message>
   </context>
   <context>
@@ -5007,6 +5259,26 @@ Kui vasteid pole, kasutab ta kaustas asuvat suurimat pilti.</translation>
     <message>
       <source>Write metadata when saving playlists</source>
       <translation>Salvesta metaandmed esitusloendite salvestamisel</translation>
+    </message>
+    <message>
+      <source>Scan mode</source>
+      <translation type="unfinished">Scan mode</translation>
+    </message>
+    <message>
+      <source>Playing time (seconds)</source>
+      <translation type="unfinished">Playing time (seconds)</translation>
+    </message>
+    <message>
+      <source>The time played before and after the position time selected in seconds (0 for playing the complete track)</source>
+      <translation type="unfinished">The time played before and after the position time selected in seconds (0 for playing the complete track)</translation>
+    </message>
+    <message>
+      <source>Interest position (percent of track length)</source>
+      <translation type="unfinished">Interest position (percent of track length)</translation>
+    </message>
+    <message>
+      <source>The position time reference selected in percent of the track length</source>
+      <translation type="unfinished">The position time reference selected in percent of the track length</translation>
     </message>
   </context>
   <context>
@@ -5591,7 +5863,7 @@ Kas soovid jätkata?</translation>
     </message>
     <message>
       <source>Searching...</source>
-      <translation>Otsimine...</translation>
+      <translation>Otsin...</translation>
     </message>
     <message>
       <source>Receiving albums for %1 artist...</source>
@@ -5692,10 +5964,6 @@ Kas soovid jätkata?</translation>
       <translation>Luba</translation>
     </message>
     <message>
-      <source>Authentication</source>
-      <translation>Autentimine</translation>
-    </message>
-    <message>
       <source>App ID</source>
       <translation>Rakenduse tunnus</translation>
     </message>
@@ -5744,16 +6012,16 @@ Kas soovid jätkata?</translation>
       <translation>Seadistamine on pooleli</translation>
     </message>
     <message>
-      <source>Missing app id. Please fetch credentials first.</source>
-      <translation>Rakenduse tunnus on puudu. Palun laadi esmalt autentimistunnused.</translation>
+      <source>Missing app id. Please fetch API credentials first.</source>
+      <translation>Rakenduse tunnus on puudu. Palun laadi esmalt API autentimistunnused.</translation>
     </message>
     <message>
-      <source>Missing app secret. Please fetch credentials first.</source>
-      <translation>Rakenduse saladus on puudu. Palun laadi esmalt autentimistunnused.</translation>
+      <source>Missing app secret. Please fetch API credentials first.</source>
+      <translation>Rakenduse saladus on puudu. Palun laadi esmalt API autentimistunnused.</translation>
     </message>
     <message>
-      <source>Missing private key. Please fetch credentials first.</source>
-      <translation>Privaatvõti on puudu. Palun esmalt laadi kasutajanimi/salasõna.</translation>
+      <source>Missing private key. Please fetch API credentials first.</source>
+      <translation>Privaatvõti on puudu. Palun laadi esmalt API autentimistunnused.</translation>
     </message>
     <message>
       <source>Authentication failed</source>
@@ -5764,20 +6032,16 @@ Kas soovid jätkata?</translation>
       <translation>Laadin...</translation>
     </message>
     <message>
-      <source>Credentials fetched</source>
-      <translation>Autentimistunnuste laadimine õnnestus</translation>
+      <source>API credentials fetched</source>
+      <translation>API autentimistunnuste laadimine õnnestus</translation>
     </message>
     <message>
-      <source>Credentials have been successfully fetched. Click Login to authenticate via your browser.</source>
-      <translation>Autentimistunnuste laadimine õnnestus. Autentimiseks veebibrauserist klõpsa nuppu „Logi sisse“.</translation>
+      <source>API credentials have been successfully fetched. Click Login to authenticate via your browser.</source>
+      <translation>API autentimistunnuste laadimine õnnestus. Autentimiseks veebibrauserist klõpsa nuppu „Logi sisse“.</translation>
     </message>
     <message>
       <source>Credential fetch failed</source>
       <translation>Autentimistunnuste laadimine ei õnnestunud</translation>
-    </message>
-    <message>
-      <source>Fetch Credentials</source>
-      <translation>Laadi autentimistunnused</translation>
     </message>
     <message>
       <source>Remove (Remastered), etc from song titles</source>
@@ -5790,6 +6054,14 @@ Kas soovid jätkata?</translation>
     <message>
       <source>Automatically fetch app ID, app secret and private key from Qobuz web player</source>
       <translation>Laadi rakenduse tunnus, saladus ja privaatvõti Qobuzi veebipõhisest pleierist automaatselt</translation>
+    </message>
+    <message>
+      <source>API Credentials</source>
+      <translation>API autentimistunnused</translation>
+    </message>
+    <message>
+      <source>Fetch API Credentials</source>
+      <translation>Laadi API autentimistunnused</translation>
     </message>
   </context>
   <context>
@@ -5853,10 +6125,162 @@ Kas soovid jätkata?</translation>
     </message>
   </context>
   <context>
+    <name>RadioBrowserSearchModel</name>
+    <message>
+      <source>Name</source>
+      <translation>Nimi</translation>
+    </message>
+    <message>
+      <source>Country</source>
+      <translation>Riik</translation>
+    </message>
+    <message>
+      <source>Tags</source>
+      <translation>Sildid</translation>
+    </message>
+    <message>
+      <source>Codec</source>
+      <translation>Koodek</translation>
+    </message>
+  </context>
+  <context>
+    <name>RadioBrowserSearchView</name>
+    <message>
+      <source>Load more...</source>
+      <translation>Laadi veel...</translation>
+    </message>
+    <message>
+      <source>Search for radio stations using radio-browser.info</source>
+      <translation>Otsi veebiraadiojaamu radio-browser.info saidist</translation>
+    </message>
+    <message>
+      <source>Search radio stations...</source>
+      <translation>Otsi raadiojaamu...</translation>
+    </message>
+    <message>
+      <source>All countries</source>
+      <translation>Kõik riigid</translation>
+    </message>
+    <message>
+      <source>By votes</source>
+      <translation>Meeldimiste alusel</translation>
+    </message>
+    <message>
+      <source>By clicks</source>
+      <translation>Klikkide alusel</translation>
+    </message>
+    <message>
+      <source>By name</source>
+      <translation>Nime alusel</translation>
+    </message>
+    <message>
+      <source>By bitrate</source>
+      <translation>Bitikiiruse alusel</translation>
+    </message>
+    <message>
+      <source>Searching...</source>
+      <translation>Otsin...</translation>
+    </message>
+    <message>
+      <source>No stations found.</source>
+      <translation>Ühtegi veebiraadiojaama ei leidunud.</translation>
+    </message>
+    <message>
+      <source>%1 stations found</source>
+      <translation>Leidus %1 veebiraadiojaama</translation>
+    </message>
+    <message>
+      <source>Append to current playlist</source>
+      <translation>Lisa praegusesse esitusloendisse</translation>
+    </message>
+  </context>
+  <context>
+    <name>RadioBrowserService</name>
+    <message>
+      <source>No Radio Browser server available.</source>
+      <translation>Ühtegi raadiojaamade otsinguserverit pole saadaval.</translation>
+    </message>
+    <message>
+      <source>Searching Radio Browser</source>
+      <translation>Otsin raadiojaamade otsinguserverist</translation>
+    </message>
+    <message>
+      <source>Radio Browser search failed: %1</source>
+      <translation>Otsing raadiojaamade otsinguserverist ei õnnestunud: %1</translation>
+    </message>
+  </context>
+  <context>
     <name>RadioParadiseService</name>
     <message>
       <source>Getting %1 channels</source>
       <translation>%1 kanali hankimine</translation>
+    </message>
+  </context>
+  <context>
+    <name>RadioSettingsPage</name>
+    <message>
+      <source>Radios</source>
+      <translation>Raadiod</translation>
+    </message>
+    <message>
+      <source>SomaFM</source>
+      <translation>SomaFM</translation>
+    </message>
+    <message>
+      <source>Stream quality:</source>
+      <translation>Voogedastuse kvaliteet:</translation>
+    </message>
+    <message>
+      <source>Radio Browser</source>
+      <translation>Raadiojaamade otsinguserver</translation>
+    </message>
+    <message>
+      <source>Search results limit:</source>
+      <translation>Otsingutulemuste piirang:</translation>
+    </message>
+    <message>
+      <source>Hide broken stations</source>
+      <translation>Peida vigased raadiojaamad</translation>
+    </message>
+    <message>
+      <source>Default sort order:</source>
+      <translation>Vaikimisi järjestus:</translation>
+    </message>
+    <message>
+      <source>Default country:</source>
+      <translation>Vaikimisi riik:</translation>
+    </message>
+    <message>
+      <source>All countries</source>
+      <translation>Kõik riigid</translation>
+    </message>
+    <message>
+      <source>Highest</source>
+      <translation>Kõrgeim</translation>
+    </message>
+    <message>
+      <source>High</source>
+      <translation>Kõrge</translation>
+    </message>
+    <message>
+      <source>Low</source>
+      <translation>Madal</translation>
+    </message>
+    <message>
+      <source>By votes</source>
+      <translation>Meeldimiste alusel</translation>
+    </message>
+    <message>
+      <source>By clicks</source>
+      <translation>Klikkide alusel</translation>
+    </message>
+    <message>
+      <source>By name</source>
+      <translation>Nime alusel</translation>
+    </message>
+    <message>
+      <source>By bitrate</source>
+      <translation>Bitikiiruse alusel</translation>
     </message>
   </context>
   <context>
@@ -5891,6 +6315,14 @@ Kas soovid jätkata?</translation>
     <message>
       <source>Form</source>
       <translation>Vorm</translation>
+    </message>
+    <message>
+      <source>Channels</source>
+      <translation>Kanalid</translation>
+    </message>
+    <message>
+      <source>Radio Browser</source>
+      <translation>Raadiojaamade otsinguserver</translation>
     </message>
   </context>
   <context>
@@ -6156,6 +6588,18 @@ Kas soovid jätkata?</translation>
     <message>
       <source>Spotify</source>
       <translation>Spotify</translation>
+    </message>
+    <message>
+      <source>Use custom API credentials</source>
+      <translation>Kasuta API oma autentimistunnuseid</translation>
+    </message>
+    <message>
+      <source>Client ID:</source>
+      <translation>Klienditunnus:</translation>
+    </message>
+    <message>
+      <source>Client secret:</source>
+      <translation>Kliendi saladus:</translation>
     </message>
   </context>
   <context>
@@ -6448,45 +6892,6 @@ Kas soovid jätkata?</translation>
     </message>
   </context>
   <context>
-    <name>SnapDialog</name>
-    <message>
-      <source>Strawberry is running as a Snap</source>
-      <translation>Strawberry töötab Snapi paketina</translation>
-    </message>
-    <message>
-      <source>It is detected that Strawberry is running as a Snap</source>
-      <translation>Tuvastasin, et Strawberry töötab Snapi paketinana</translation>
-    </message>
-    <message>
-      <source>Strawberry is slower, and has restrictions when running as a Snap. Accessing the root filesystem (/) will not work. There also might be other restrictions such as accessing certain devices or network shares.</source>
-      <translation>Strawberry on aeglasem ja omab Snapina käitamisel piiranguid. Juurfailisüsteemile (/) ligipääs puudub. Samuti võivad kehtida muud piirangud, näiteks juurdepääs teatud seadmetele või võrgukestastele.</translation>
-    </message>
-    <message>
-      <source>For Ubuntu there is an official PPA repository available at %1.</source>
-      <translation>Ubuntu jaoks on ametlik PPA hoidla, mis on saadaval aadressil %1.</translation>
-    </message>
-    <message>
-      <source>Official releases are available for Debian and Ubuntu which also work on most of their derivatives. See %1 for more information.</source>
-      <translation>Ametlikud versioonid on saadaval Debiani ja Ubuntu jaoks, mis töötavad ka enamiku nende derivaatidega. Lisateabe saamiseks vaata %1.</translation>
-    </message>
-    <message>
-      <source>For a better experience please consider the other options above.</source>
-      <translation>Parema kasutuskogemuse saamiseks kaalu teisi ülaltoodud valikuid.</translation>
-    </message>
-    <message>
-      <source>Copy your strawberry.conf and strawberry.db from your ~/snap directory to avoid losing configuration before you uninstall the snap:</source>
-      <translation>Varunda strawberry.conf ja strawberry.db kaustast ~/snap, et vältida seadistuse kaotamist enne snapi paketi eemaldamist:</translation>
-    </message>
-    <message>
-      <source>Uninstall the snap with:</source>
-      <translation>Eemalda snap kasutades:</translation>
-    </message>
-    <message>
-      <source>Install strawberry through PPA:</source>
-      <translation>Paigalda Strawberry PPA kaudu:</translation>
-    </message>
-  </context>
-  <context>
     <name>SomaFMService</name>
     <message>
       <source>Getting %1 channels</source>
@@ -6586,7 +6991,7 @@ Kas soovid jätkata?</translation>
     </message>
     <message>
       <source>Searching...</source>
-      <translation>Otsimine...</translation>
+      <translation>Otsin...</translation>
     </message>
     <message>
       <source>Receiving albums for %1 artist...</source>
@@ -6624,6 +7029,10 @@ Kas soovid jätkata?</translation>
   <context>
     <name>SpotifyService</name>
     <message>
+      <source>Missing Spotify client ID and/or client secret</source>
+      <translation>Spotify klienditunnus ja/või kliendisaladus on puudu</translation>
+    </message>
+    <message>
       <source>Not authenticated with Spotify.</source>
       <translation>Pole autenditud Spotify teenuses.</translation>
     </message>
@@ -6637,10 +7046,6 @@ Kas soovid jätkata?</translation>
     <message>
       <source>Enable</source>
       <translation>Luba</translation>
-    </message>
-    <message>
-      <source>Basic authentication</source>
-      <translation>Lihtne autentimine</translation>
     </message>
     <message>
       <source>Authenticate</source>
@@ -6690,6 +7095,26 @@ Kas soovid jätkata?</translation>
       <source>Remove (Remastered), etc from song titles</source>
       <translation>Eemalda lugude pealkirjadest (Remaster) jne</translation>
     </message>
+    <message>
+      <source>Authentication</source>
+      <translation>Autentimine</translation>
+    </message>
+    <message>
+      <source>Use custom API credentials</source>
+      <translation>Kasuta API oma autentimistunnuseid</translation>
+    </message>
+    <message>
+      <source>Client ID</source>
+      <translation>Klienditunnus</translation>
+    </message>
+    <message>
+      <source>Client secret</source>
+      <translation>Kliendi saladus</translation>
+    </message>
+    <message>
+      <source>API Credentials</source>
+      <translation>API autentimistunnused</translation>
+    </message>
   </context>
   <context>
     <name>StreamingCollectionView</name>
@@ -6700,26 +7125,6 @@ Kas soovid jätkata?</translation>
     <message>
       <source>Click here to retrieve music</source>
       <translation>Muusika hankimiseks klõpsa siia</translation>
-    </message>
-    <message>
-      <source>Append to current playlist</source>
-      <translation>Lisa praegusesse esitusloendisse</translation>
-    </message>
-    <message>
-      <source>Replace current playlist</source>
-      <translation>Asenda praegune esitusloend</translation>
-    </message>
-    <message>
-      <source>Open in new playlist</source>
-      <translation>Ava uues esitusloendis</translation>
-    </message>
-    <message>
-      <source>Queue track</source>
-      <translation>Lisa järjekorda</translation>
-    </message>
-    <message>
-      <source>Queue to play next</source>
-      <translation>Lisa järgmisena esitamiseks järjekorda</translation>
     </message>
     <message>
       <source>Remove from favorites</source>
@@ -6743,6 +7148,40 @@ Kas soovid jätkata?</translation>
     <message>
       <source>Refresh catalogue</source>
       <translation>Värskenda kataloog</translation>
+    </message>
+  </context>
+  <context>
+    <name>StreamingFavoritesView</name>
+    <message>
+      <source>Streaming Tabs View</source>
+      <translation>Voogedastuse kaardivaade</translation>
+    </message>
+    <message>
+      <source>Artists</source>
+      <translation>Esitajad</translation>
+    </message>
+    <message>
+      <source>Albums</source>
+      <translation>Albumid</translation>
+    </message>
+    <message>
+      <source>Songs</source>
+      <translation>Lood</translation>
+    </message>
+    <message>
+      <source>Search</source>
+      <translation>Otsing</translation>
+    </message>
+    <message>
+      <source>Configure %1...</source>
+      <translation>Seadista %1...</translation>
+    </message>
+  </context>
+  <context>
+    <name>StreamingLibraryView</name>
+    <message>
+      <source>Configure %1...</source>
+      <translation>Seadista %1...</translation>
     </message>
   </context>
   <context>
@@ -6817,40 +7256,6 @@ Kas soovid jätkata?</translation>
     <message>
       <source>Group by</source>
       <translation>Rühmitamise alus</translation>
-    </message>
-  </context>
-  <context>
-    <name>StreamingSongsView</name>
-    <message>
-      <source>Configure %1...</source>
-      <translation>Seadista %1...</translation>
-    </message>
-  </context>
-  <context>
-    <name>StreamingTabsView</name>
-    <message>
-      <source>Streaming Tabs View</source>
-      <translation>Voogedastuse kaardivaade</translation>
-    </message>
-    <message>
-      <source>Artists</source>
-      <translation>Esitajad</translation>
-    </message>
-    <message>
-      <source>Albums</source>
-      <translation>Albumid</translation>
-    </message>
-    <message>
-      <source>Songs</source>
-      <translation>Lood</translation>
-    </message>
-    <message>
-      <source>Search</source>
-      <translation>Otsing</translation>
-    </message>
-    <message>
-      <source>Configure %1...</source>
-      <translation>Seadista %1...</translation>
     </message>
   </context>
   <context>
@@ -7011,6 +7416,14 @@ Kas soovid jätkata?</translation>
   <context>
     <name>TagFetcher</name>
     <message>
+      <source>Stage: %1</source>
+      <translation>Samm: %1</translation>
+    </message>
+    <message>
+      <source>Reason: %1</source>
+      <translation>Põhjus: %1</translation>
+    </message>
+    <message>
       <source>Identifying song</source>
       <translation>Lugu on tuvastamisel</translation>
     </message>
@@ -7019,8 +7432,36 @@ Kas soovid jätkata?</translation>
       <translation>Sõrmejäljestame lugu</translation>
     </message>
     <message>
+      <source>Generated fingerprint is empty or invalid</source>
+      <translation>Loodud sõrmejälg on tühi või vigane</translation>
+    </message>
+    <message>
+      <source>Fingerprinting</source>
+      <translation>Sõrmejäljestamisel</translation>
+    </message>
+    <message>
+      <source>Fingerprint length: %1</source>
+      <translation>Sõrmejälje pikkus: %1</translation>
+    </message>
+    <message>
+      <source>Minimum required length: %1</source>
+      <translation>Minimaalne nõutav pikkus: %1</translation>
+    </message>
+    <message>
       <source>Downloading metadata</source>
       <translation>Laadime alla metaandmeid</translation>
+    </message>
+    <message>
+      <source>No MusicBrainz metadata was found for this track</source>
+      <translation>Selle loo kohta ei leidu MusicBrainzist metaandmeid</translation>
+    </message>
+    <message>
+      <source>MusicBrainz metadata</source>
+      <translation>Metaandmed MusicBrainzist</translation>
+    </message>
+    <message>
+      <source>Candidate metadata rows: 0</source>
+      <translation>Väljapakutud metaandmete ridu: 0</translation>
     </message>
   </context>
   <context>
@@ -7039,7 +7480,7 @@ Kas soovid jätkata?</translation>
     </message>
     <message>
       <source>Searching...</source>
-      <translation>Otsimine...</translation>
+      <translation>Otsin...</translation>
     </message>
     <message>
       <source>Receiving albums for %1 artist...</source>
@@ -7086,14 +7527,6 @@ Kas soovid jätkata?</translation>
     <message>
       <source>Enable</source>
       <translation>Luba</translation>
-    </message>
-    <message>
-      <source>Tidal support is not official and requires a API token from a registered application to work. We can&apos;t help you getting these.</source>
-      <translation>Tidali tugi ei ole ametlik ja selle toimimiseks on vaja registreeritud rakenduse API tunnuskood. Meie ei saa aidata neid hankida.</translation>
-    </message>
-    <message>
-      <source>Authentication</source>
-      <translation>Autentimine</translation>
     </message>
     <message>
       <source>Client ID</source>
@@ -7167,6 +7600,14 @@ Kas soovid jätkata?</translation>
       <source>Remove (Remastered), etc from song titles</source>
       <translation>Eemalda lugude pealkirjadest (Remaster) jne</translation>
     </message>
+    <message>
+      <source>Use custom client ID</source>
+      <translation>Kasuta oma klienditunnust</translation>
+    </message>
+    <message>
+      <source>API Credentials</source>
+      <translation>API autentimistunnused</translation>
+    </message>
   </context>
   <context>
     <name>TidalStreamURLRequest</name>
@@ -7179,12 +7620,12 @@ Kas soovid jätkata?</translation>
       <translation>Tühistatud.</translation>
     </message>
     <message>
-      <source>Received URL with %1 encrypted stream from Tidal. Strawberry does not currently support encrypted streams.</source>
-      <translation>Laadisime Tidalilst võrguaadressi %1 krüptitud meediavooga. Strawberry ei toeta praegu krüptitud voogedastust.</translation>
+      <source>Received a %1 encrypted stream from Tidal, which Strawberry does not support. Whether Tidal delivers encrypted streams depends on the client ID in use. Try changing the Client ID in the Tidal settings</source>
+      <translation>Tidal edastas krüptitud voogedastuse (%1), mida Strawberry ei toeta. Seda, kas Tidal voogedastuse krüptib või mitte sõltub klienditunnusest. Proovi seda Tidali seadistustest muuta</translation>
     </message>
     <message>
-      <source>Received URL with encrypted stream from Tidal. Strawberry does not currently support encrypted streams.</source>
-      <translation>Laadisime Tidalist võrguaadressi krüptitud meediavooga. Strawberry ei toeta praegu krüptitud voogedastust.</translation>
+      <source>Received an encrypted stream from Tidal, which Strawberry does not support. Whether Tidal delivers encrypted streams depends on the client ID in use. Try changing the Client ID in the Tidal settings</source>
+      <translation>Tidal edastas krüptitud voogedastuse, mida Strawberry ei toeta. Seda, kas Tidal voogedastuse krüptib või mitte sõltub klienditunnusest. Proovi seda Tidali seadistustest muuta</translation>
     </message>
   </context>
   <context>
@@ -7192,10 +7633,6 @@ Kas soovid jätkata?</translation>
     <message>
       <source>Tag fetcher</source>
       <translation>Siltide laadija</translation>
-    </message>
-    <message>
-      <source>Sorry</source>
-      <translation>Vabandust</translation>
     </message>
     <message>
       <source>Strawberry was unable to find results for this file</source>
@@ -7234,6 +7671,10 @@ Kas soovid jätkata?</translation>
       <translation>Järgmine</translation>
     </message>
     <message>
+      <source>Error</source>
+      <translation>Viga</translation>
+    </message>
+    <message>
       <source>Original tags</source>
       <translation>Algsed sildid</translation>
     </message>
@@ -7248,6 +7689,10 @@ Kas soovid jätkata?</translation>
     <message>
       <source>Album artist</source>
       <translation>Albumi esitaja</translation>
+    </message>
+    <message>
+      <source>No results</source>
+      <translation>Tulemusi pole</translation>
     </message>
   </context>
   <context>
@@ -7264,6 +7709,22 @@ Kas soovid jätkata?</translation>
       <source>Click to toggle between remaining time and total time</source>
       <translation>Klõpsa järelejäänud aja ja kestuse vahel vahetamiseks</translation>
     </message>
+    <message>
+      <source>Normal</source>
+      <translation>Tavaline</translation>
+    </message>
+    <message>
+      <source>Moodbar</source>
+      <translation>Meeleoluriba</translation>
+    </message>
+    <message>
+      <source>Moodbar style</source>
+      <translation>Meeleoluriba stiil</translation>
+    </message>
+    <message>
+      <source>Waveform</source>
+      <translation>Signaalikuju</translation>
+    </message>
   </context>
   <context>
     <name>TranscodeDialog</name>
@@ -7277,7 +7738,7 @@ Kas soovid jätkata?</translation>
     </message>
     <message>
       <source>Filename</source>
-      <translation>Faili nimi</translation>
+      <translation>Failinimi</translation>
     </message>
     <message>
       <source>Directory</source>
@@ -7776,7 +8237,7 @@ Kas soovid jätkata?</translation>
     <name>UserPassDialog</name>
     <message>
       <source>Enter username and password</source>
-      <translation>Sisesta kasutajanimi ja salasõna</translation>
+      <translation>Sisesta kasutajanimi ja parool</translation>
     </message>
     <message>
       <source>Username</source>
@@ -7785,6 +8246,39 @@ Kas soovid jätkata?</translation>
     <message>
       <source>Password</source>
       <translation>Salasõna</translation>
+    </message>
+  </context>
+  <context>
+    <name>VolumeSlider</name>
+    <message>
+      <source>Muted</source>
+      <translation type="unfinished">Muted</translation>
+    </message>
+  </context>
+  <context>
+    <name>WaveformSettingsPage</name>
+    <message>
+      <source>Waveform</source>
+      <translation>Signaalikuju</translation>
+    </message>
+    <message>
+      <source>Color</source>
+      <translation>Värv</translation>
+    </message>
+    <message>
+      <source>Select waveform color</source>
+      <translation>Vali signaalikujude värv</translation>
+    </message>
+    <message>
+      <source>Save the .waveform files directly in the songs folders</source>
+      <translation>Salvesta .waveform failid lugude kaustadesse</translation>
+    </message>
+  </context>
+  <context>
+    <name>XSPFParser</name>
+    <message>
+      <source>Failed to write XSPF playlist</source>
+      <translation>XSPF-esitusloendi salvestamine ei õnnestunud</translation>
     </message>
   </context>
 </TS>

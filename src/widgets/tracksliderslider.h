@@ -2,6 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -32,9 +33,7 @@ class QMouseEvent;
 class QWheelEvent;
 class QEnterEvent;
 
-#ifndef Q_OS_MACOS
 class TrackSliderPopup;
-#endif
 
 // It's the slider inside the TrackSliderSlider
 class TrackSliderSlider : public QSlider {
@@ -50,6 +49,7 @@ class TrackSliderSlider : public QSlider {
   void Next();
 
  protected:
+  void changeEvent(QEvent *e) override;
   void mousePressEvent(QMouseEvent *e) override;
   void mouseReleaseEvent(QMouseEvent *e) override;
   void mouseMoveEvent(QMouseEvent *e) override;
@@ -60,14 +60,13 @@ class TrackSliderSlider : public QSlider {
 
  private Q_SLOTS:
   void UpdateDeltaTime();
+  void RangeChanged(const int range_minimum, const int range_maximum);
 
  private:
   // Units are eighths of a degree
   static const int WHEEL_ROTATION_TO_SEEK = 120;
 
-#ifndef Q_OS_MACOS
   TrackSliderPopup *popup_;
-#endif
 
   int mouse_hover_seconds_;
 

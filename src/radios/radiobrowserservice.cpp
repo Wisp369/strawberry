@@ -1,6 +1,7 @@
 /*
  * Strawberry Music Player
  * Copyright 2026, Malte Zilinski <malte@zilinski.eu>
+ * Copyright 2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -29,7 +30,7 @@
 #include <QJsonValue>
 #include <QJsonObject>
 #include <QJsonArray>
-#include <QDnsLookup>
+#include <QRandomGenerator>
 
 #include "core/networkaccessmanager.h"
 #include "core/taskmanager.h"
@@ -40,20 +41,18 @@
 
 using namespace Qt::Literals::StringLiterals;
 
-const QStringList RadioBrowserService::kFallbackServers = {
+const QStringList RadioBrowserService::kServers = {
     u"de1.api.radio-browser.info"_s,
-    u"de2.api.radio-browser.info"_s,
-    u"nl1.api.radio-browser.info"_s,
-    u"at1.api.radio-browser.info"_s
+    u"de2.api.radio-browser.info"_s
 };
 
 RadioBrowserService::RadioBrowserService(const SharedPtr<TaskManager> task_manager, const SharedPtr<NetworkAccessManager> network, QObject *parent)
     : RadioService(Song::Source::RadioBrowser, u"Radio Browser"_s, IconLoader::Load(u"radiobrowser"_s), task_manager, network, parent),
-      dns_lookup_(nullptr),
       server_discovered_(false),
       has_pending_search_(false),
       has_pending_countries_(false),
-      fallback_index_(0) {}
+      server_index_(0),
+      servers_tried_(0) {}
 
 RadioBrowserService::~RadioBrowserService() {
   Abort();
@@ -71,14 +70,29 @@ void RadioBrowserService::Abort() {
     reply->deleteLater();
   }
 
-  if (dns_lookup_) {
-    dns_lookup_->abort();
-    dns_lookup_->deleteLater();
-    dns_lookup_ = nullptr;
+  for (const int task_id : std::as_const(pending_search_tasks_)) {
+    task_manager_->SetTaskFinished(task_id);
   }
+  pending_search_tasks_.clear();
+  search_replies_.clear();
 
   has_pending_search_ = false;
   has_pending_countries_ = false;
+
+}
+
+void RadioBrowserService::AbortSearches() {
+
+  for (QHash<QNetworkReply*, int>::const_iterator it = search_replies_.constBegin(); it != search_replies_.constEnd(); ++it) {
+    QNetworkReply *reply = it.key();
+    replies_.removeAll(reply);
+    QObject::disconnect(reply, nullptr, this, nullptr);
+    if (reply->isRunning()) reply->abort();
+    reply->deleteLater();
+    task_manager_->SetTaskFinished(it.value());
+    pending_search_tasks_.removeAll(it.value());
+  }
+  search_replies_.clear();
 
 }
 
@@ -90,48 +104,11 @@ void RadioBrowserService::GetChannels() {
 
 void RadioBrowserService::DiscoverServer() {
 
-  if (dns_lookup_) {
-    dns_lookup_->abort();
-    dns_lookup_->deleteLater();
-    dns_lookup_ = nullptr;
-  }
+  // The API guidelines ask clients to spread load across the mirrors, so start at a random server and advance round-robin on failure.
+  server_index_ = QRandomGenerator::global()->bounded(static_cast<int>(kServers.size()));
+  servers_tried_ = 0;
 
-  fallback_index_ = 0;
-
-  dns_lookup_ = new QDnsLookup(QDnsLookup::A, u"all.api.radio-browser.info"_s, this);
-  QObject::connect(dns_lookup_, &QDnsLookup::finished, this, &RadioBrowserService::DnsLookupFinished);
-  dns_lookup_->lookup();
-
-}
-
-void RadioBrowserService::DnsLookupFinished() {
-
-  if (!dns_lookup_) return;
-
-  if (dns_lookup_->error() != QDnsLookup::NoError || dns_lookup_->hostAddressRecords().isEmpty()) {
-    // DNS failed, try fallback servers
-    dns_lookup_->deleteLater();
-    dns_lookup_ = nullptr;
-
-    if (fallback_index_ < kFallbackServers.size()) {
-      TestServer(kFallbackServers.at(fallback_index_));
-      ++fallback_index_;
-    }
-    else {
-      Q_EMIT SearchError(tr("Failed to discover Radio Browser server."));
-    }
-    return;
-  }
-
-  // Use first resolved hostname
-  const auto records = dns_lookup_->hostAddressRecords();
-  dns_lookup_->deleteLater();
-  dns_lookup_ = nullptr;
-
-  // Try fallback servers since we can't easily do reverse DNS in Qt
-  // The DNS lookup confirms the service exists, now use a known hostname
-  fallback_index_ = 0;
-  TestServer(kFallbackServers.at(fallback_index_));
+  TestServer(kServers.at(server_index_));
 
 }
 
@@ -143,7 +120,6 @@ void RadioBrowserService::TestServer(const QString &hostname) {
   url.setPath(u"/json/stats"_s);
 
   QNetworkRequest request(url);
-  request.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json"_s);
   QNetworkReply *reply = network_->get(request);
   replies_ << reply;
   QObject::connect(reply, &QNetworkReply::finished, this, [this, reply]() { ServerTestReply(reply); });
@@ -156,10 +132,10 @@ void RadioBrowserService::ServerTestReply(QNetworkReply *reply) {
   reply->deleteLater();
 
   if (reply->error() != QNetworkReply::NoError) {
-    // Try next fallback
-    ++fallback_index_;
-    if (fallback_index_ < kFallbackServers.size()) {
-      TestServer(kFallbackServers.at(fallback_index_));
+    ++servers_tried_;
+    if (servers_tried_ < kServers.size()) {
+      server_index_ = (server_index_ + 1) % static_cast<int>(kServers.size());
+      TestServer(kServers.at(server_index_));
     }
     else {
       Q_EMIT SearchError(tr("No Radio Browser server available."));
@@ -177,7 +153,7 @@ void RadioBrowserService::ServerTestReply(QNetworkReply *reply) {
   // Execute pending search if any
   if (has_pending_search_) {
     has_pending_search_ = false;
-    Search(pending_search_.query, pending_search_.country, pending_search_.tag, pending_search_.language, pending_search_.order, pending_search_.limit, pending_search_.offset);
+    Search(pending_search_.query, pending_search_.country, pending_search_.tag, pending_search_.language, pending_search_.order, pending_search_.limit, pending_search_.offset, pending_search_.hide_broken);
   }
 
   // Execute pending countries fetch if any
@@ -194,11 +170,18 @@ void RadioBrowserService::Search(const QString &query,
                                   const QString &language,
                                   const QString &order,
                                   const int limit,
-                                  const int offset) {
+                                  const int offset,
+                                  const bool hide_broken) {
+
+  // A new search replaces the previous ones, their results would otherwise be added to the results of this one.
+  // Loading more results for the same search keeps them.
+  if (offset == 0) {
+    AbortSearches();
+  }
 
   if (!server_discovered_) {
     // Save search and discover server first
-    pending_search_ = {query, country, tag, language, order, limit, offset};
+    pending_search_ = {query, country, tag, language, order, limit, offset, hide_broken};
     has_pending_search_ = true;
     DiscoverServer();
     return;
@@ -214,7 +197,7 @@ void RadioBrowserService::Search(const QString &query,
   if (!language.isEmpty()) url_query.addQueryItem(u"language"_s, language);
   url_query.addQueryItem(u"limit"_s, QString::number(limit));
   url_query.addQueryItem(u"offset"_s, QString::number(offset));
-  url_query.addQueryItem(u"hidebroken"_s, u"true"_s);
+  if (hide_broken) url_query.addQueryItem(u"hidebroken"_s, u"true"_s);
 
   if (!order.isEmpty()) {
     url_query.addQueryItem(u"order"_s, order);
@@ -230,10 +213,11 @@ void RadioBrowserService::Search(const QString &query,
   url.setQuery(url_query);
 
   QNetworkRequest request(url);
-  request.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json"_s);
   QNetworkReply *reply = network_->get(request);
   replies_ << reply;
   const int task_id = task_manager_->StartTask(tr("Searching Radio Browser"));
+  pending_search_tasks_ << task_id;
+  search_replies_.insert(reply, task_id);
   QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, task_id, limit]() { SearchReply(reply, task_id, limit); });
 
 }
@@ -241,10 +225,19 @@ void RadioBrowserService::Search(const QString &query,
 void RadioBrowserService::SearchReply(QNetworkReply *reply, const int task_id, const int limit) {
 
   if (replies_.contains(reply)) replies_.removeAll(reply);
+  search_replies_.remove(reply);
   reply->deleteLater();
+  task_manager_->SetTaskFinished(task_id);
+  pending_search_tasks_.removeAll(task_id);
+
+  if (reply->error() != QNetworkReply::NoError) {
+    // The server may have gone down since discovery; rediscover on the next search.
+    server_discovered_ = false;
+    Q_EMIT SearchError(tr("Radio Browser search failed: %1").arg(reply->errorString()));
+    return;
+  }
 
   const QJsonArray array = ExtractJsonArray(reply);
-  task_manager_->SetTaskFinished(task_id);
 
   if (array.isEmpty()) {
     Q_EMIT SearchFinished(RadioChannelList(), false);
@@ -299,7 +292,6 @@ void RadioBrowserService::FetchCountries() {
   url.setPath(u"/json/countrycodes"_s);
 
   QNetworkRequest request(url);
-  request.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json"_s);
   QNetworkReply *reply = network_->get(request);
   replies_ << reply;
   QObject::connect(reply, &QNetworkReply::finished, this, [this, reply]() { CountriesReply(reply); });
@@ -310,6 +302,13 @@ void RadioBrowserService::CountriesReply(QNetworkReply *reply) {
 
   if (replies_.contains(reply)) replies_.removeAll(reply);
   reply->deleteLater();
+
+  if (reply->error() != QNetworkReply::NoError) {
+    // The server may have gone down since discovery; rediscover on the next request.
+    server_discovered_ = false;
+    Error(QStringLiteral("Fetching countries failed: %1").arg(reply->errorString()));
+    return;
+  }
 
   const QJsonArray array = ExtractJsonArray(reply);
 

@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -77,9 +77,20 @@ class Song {
     SomaFM = 9,
     RadioParadise = 10,
     Spotify = 11,
-    RadioBrowser = 12
+    RadioBrowser = 12,
+    Plex = 13,
+    Jellyfin = 14
   };
   static const int kSourceCount = 16;
+  static_assert(static_cast<int>(Source::Jellyfin) < kSourceCount, "kSourceCount must exceed the largest Song::Source value");
+
+  // Where the lyrics are stored, the values are stored in the database.
+  enum class StorageType {
+    None = 0,      // No lyrics stored.
+    Database = 1,  // Only in the database.
+    Tag = 2,       // In the tags of the media file.
+    File = 3       // In an LRC file next to the media file, only for synchronized lyrics.
+  };
 
   enum class FileType {
     Unknown = 0,
@@ -171,6 +182,7 @@ class Song {
   const QString &grouping() const;
   const QString &comment() const;
   const QString &lyrics() const;
+  const QString &synced_lyrics() const;
 
   QString artist_id() const;
   QString album_id() const;
@@ -208,6 +220,7 @@ class Song {
 
   bool art_embedded() const;
   const QUrl &art_automatic() const;
+  qint64 art_automatic_mtime() const;
   const QUrl &art_manual() const;
   bool art_unset() const;
 
@@ -217,6 +230,10 @@ class Song {
   float bpm() const;
   const QString &mood() const;
   const QString &initial_key() const;
+
+  StorageType lyrics_storage_type() const;
+  StorageType synced_lyrics_storage_type() const;
+  qint64 lrc_mtime() const;
 
   const QString &acoustid_id() const;
   const QString &acoustid_fingerprint() const;
@@ -247,6 +264,7 @@ class Song {
   QString *mutable_grouping();
   QString *mutable_comment();
   QString *mutable_lyrics();
+  QString *mutable_synced_lyrics();
   QString *mutable_acoustid_id();
   QString *mutable_acoustid_fingerprint();
   QString *mutable_musicbrainz_album_artist_id();
@@ -259,10 +277,13 @@ class Song {
   QString *mutable_musicbrainz_disc_id();
   QString *mutable_musicbrainz_release_group_id();
   QString *mutable_musicbrainz_work_id();
+  QString *mutable_edition();
 
   bool init_from_file() const;
 
   const QUrl &stream_url() const;
+  const QString &edition() const;
+  const QString &album_quality() const;
 
   // Setters
   void set_id(const int id);
@@ -289,6 +310,7 @@ class Song {
   void set_grouping(const QString &v);
   void set_comment(const QString &v);
   void set_lyrics(const QString &v);
+  void set_synced_lyrics(const QString &v);
 
   void set_artist_id(const QString &v);
   void set_album_id(const QString &v);
@@ -325,6 +347,7 @@ class Song {
 
   void set_art_embedded(const bool v);
   void set_art_automatic(const QUrl &v);
+  void set_art_automatic_mtime(const qint64 v);
   void set_art_manual(const QUrl &v);
   void set_art_unset(const bool v);
 
@@ -334,6 +357,10 @@ class Song {
   void set_bpm(const float v);
   void set_mood(const QString &v);
   void set_initial_key(const QString &v);
+
+  void set_lyrics_storage_type(const StorageType v);
+  void set_synced_lyrics_storage_type(const StorageType v);
+  void set_lrc_mtime(const qint64 v);
 
   void set_acoustid_id(const QString &v);
   void set_acoustid_fingerprint(const QString &v);
@@ -357,6 +384,8 @@ class Song {
   void set_init_from_file(const bool v);
 
   void set_stream_url(const QUrl &v);
+  void set_edition(const QString &v);
+  void set_album_quality(const QString &v);
 
   void set_title(const TagLib::String &v);
   void set_titlesort(const TagLib::String &v);
@@ -374,6 +403,7 @@ class Song {
   void set_grouping(const TagLib::String &v);
   void set_comment(const TagLib::String &v);
   void set_lyrics(const TagLib::String &v);
+  void set_synced_lyrics(const TagLib::String &v);
   void set_artist_id(const TagLib::String &v);
   void set_album_id(const TagLib::String &v);
   void set_song_id(const TagLib::String &v);
@@ -393,6 +423,8 @@ class Song {
   void set_initial_key(const TagLib::String &v);
 
   const QUrl &effective_url() const;
+  // The URL to show or share, the stream URL of a streaming service can expire and contain credentials.
+  QUrl display_url() const;
   const QString &effective_titlesort() const;
   const QString &effective_albumartist() const;
   const QString &effective_albumartistsort() const;
@@ -434,6 +466,7 @@ class Song {
   bool rating_supported() const;
   bool comment_supported() const;
   bool lyrics_supported() const;
+  bool synced_lyrics_supported() const;
 
   bool albumartistsort_supported() const;
   bool albumsort_supported() const;
@@ -481,6 +514,7 @@ class Song {
   bool IsMusicBrainzEqual(const Song &other) const;
   bool IsEBUR128Equal(const Song &other) const;
   bool IsArtEqual(const Song &other) const;
+  bool IsLyricsStorageEqual(const Song &other) const;
   bool IsCompilationEqual(const Song &other) const;
   bool IsSettingsEqual(const Song &other) const;
   bool IsAllMetadataEqual(const Song &other) const;
@@ -497,6 +531,8 @@ class Song {
   static QString DomainForSource(const Source source);
   static QString TextForFiletype(const FileType filetype);
   static QString ExtensionForFiletype(const FileType filetype);
+  // The file extensions which FiletypeByExtension() recognises as the file type.
+  static QStringList ExtensionsForFiletype(const FileType filetype);
   static QIcon IconForFiletype(const FileType filetype);
 
   QString TextForSource() const { return TextForSource(source()); }
@@ -516,7 +552,7 @@ class Song {
   static QString ImageCacheDir(const Source source);
 
   // Sort songs alphabetically using their pretty title
-  static int CompareSongsName(const Song &song1, const Song &song2);
+  static bool CompareSongsName(const Song &song1, const Song &song2);
   static void SortSongsListAlphabetically(QList<Song> *songs);
 
   // Constructors
@@ -545,11 +581,20 @@ class Song {
   void ToXesam(QVariantMap *map) const;
 #endif
 
+  // Returns true if only minor fields changed, and false if a major field (title, artist or album) was updated from the engine metadata.
+  // Note the inverted polarity: true does NOT mean "merged successfully".
   bool MergeFromEngineMetadata(const EngineMetadata &engine_metadata);
 
   // Copies important statistics from the other song to this one, overwriting any data that already exists.
   // Useful when you want updated tags from disk but you want to keep user stats.
   void MergeUserSetData(const Song &other, const bool merge_playcount, const bool merge_rating);
+
+  // Copies the user set data which was changed in current_song since previous_song from current_song to this one.
+  // Useful when this song was made from previous_song, and the song was changed to current_song in the meantime, so those changes are not reverted.
+  void MergeUserSetDataChangedSince(const Song &previous_song, const Song &current_song);
+
+  // Returns the song with the fields which were edited in the edit tag dialog, the other fields are kept, since they can be the metadata of what is playing on a stream now, or changed while the dialog was open.
+  static Song SongWithEditedFields(const Song &original_song, const Song &edited_song, Song song);
 
   // Two songs that are on the same album will have the same AlbumKey.
   // It is more efficient to use IsOnSameAlbum, but this function can be used when you need to hash the key to do fast lookups.
@@ -567,7 +612,7 @@ class Song {
   static QString GetNameForNewPlaylist(const QList<Song> &songs);
 
   static inline QString TagLibStringToQString(const TagLib::String &s) {
-    return QString::fromUtf8((s).toCString(true));
+    return QString::fromUtf8(s.toCString(true));
   }
 
  private:

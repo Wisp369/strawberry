@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -31,14 +31,16 @@
 #include <QMainWindow>
 #include <QAbstractItemModel>
 #include <QtAlgorithms>
-#include <QDir>
 #include <QList>
+#include <QSet>
 #include <QMap>
-#include <QDirIterator>
-#include <QFileDialog>
 #include <QVariant>
 #include <QString>
 #include <QStringList>
+#include <QDir>
+#include <QFileInfo>
+#include <QDirIterator>
+#include <QFileDialog>
 #include <QIcon>
 #include <QDateTime>
 #include <QComboBox>
@@ -72,6 +74,10 @@ using namespace Qt::Literals::StringLiterals;
 namespace {
 constexpr int kProgressInterval = 500;
 constexpr int kMaxDestinationItems = 10;
+constexpr char kLastAddDir[] = "last_add_dir";
+constexpr char kLastImportDir[] = "last_import_dir";
+constexpr char kLastOutputFormat[] = "last_output_format";
+constexpr char kGeometry[] = "geometry";
 }  // namespace
 
 #ifdef __GNUC__
@@ -114,9 +120,9 @@ TranscodeDialog::TranscodeDialog(QMainWindow *mainwindow, QWidget *parent)
   // Load settings
   Settings s;
   s.beginGroup(TranscoderSettings::kSettingsGroup);
-  last_add_dir_ = s.value("last_add_dir", QDir::homePath()).toString();
-  last_import_dir_ = s.value("last_import_dir", QDir::homePath()).toString();
-  QString last_output_format = s.value("last_output_format", u"audio/x-vorbis"_s).toString();
+  last_add_dir_ = s.value(kLastAddDir, QDir::homePath()).toString();
+  last_import_dir_ = s.value(kLastImportDir, QDir::homePath()).toString();
+  QString last_output_format = s.value(kLastOutputFormat, QLatin1String(TranscoderSettings::kDefaultLastOutputFormat)).toString();
   s.endGroup();
 
   for (int i = 0; i < ui_->format->count(); ++i) {
@@ -193,8 +199,8 @@ void TranscodeDialog::LoadGeometry() {
 
   Settings s;
   s.beginGroup(TranscoderSettings::kSettingsGroup);
-  if (s.contains("geometry")) {
-    restoreGeometry(s.value("geometry").toByteArray());
+  if (s.contains(kGeometry)) {
+    restoreGeometry(s.value(kGeometry).toByteArray());
   }
   s.endGroup();
 
@@ -207,7 +213,7 @@ void TranscodeDialog::SaveGeometry() {
 
   Settings s;
   s.beginGroup(TranscoderSettings::kSettingsGroup);
-  s.setValue("geometry", saveGeometry());
+  s.setValue(kGeometry, saveGeometry());
   s.endGroup();
 
 }
@@ -238,11 +244,13 @@ void TranscodeDialog::Start() {
   TranscoderPreset preset = ui_->format->itemData(ui_->format->currentIndex()).value<TranscoderPreset>();
 
   // Add jobs to the transcoder
+  // The output files are written later, so the output paths used by the other jobs are kept, otherwise files with the same name, like tracks from different albums, would overwrite each other.
+  UsedFilePaths used_output_filepaths;
   for (int i = 0; i < file_model->rowCount(); ++i) {
     const QString input_filepath = file_model->index(i, 0).data(Qt::UserRole).toString();
     const QString input_import_dir = ui_->preserve_dir_structure->isChecked() ? file_model->index(i, 2).data(Qt::UserRole).toString() : QString();
     if (input_filepath.isEmpty()) continue;
-    const QString output_filepath = GetOutputFileName(input_filepath, input_import_dir, preset);
+    const QString output_filepath = GetOutputFileName(input_filepath, input_import_dir, preset, used_output_filepaths);
     if (output_filepath.isEmpty()) continue;
     transcoder_->AddJob(input_filepath, preset, output_filepath);
   }
@@ -263,7 +271,7 @@ void TranscodeDialog::Start() {
   // Save the last output format
   Settings s;
   s.beginGroup(TranscoderSettings::kSettingsGroup);
-  s.setValue("last_output_format", preset.codec_mimetype_);
+  s.setValue(kLastOutputFormat, preset.codec_mimetype_);
   s.endGroup();
 
 }
@@ -339,7 +347,7 @@ void TranscodeDialog::Add() {
   last_add_dir_ = filenames[0];
   Settings s;
   s.beginGroup(TranscoderSettings::kSettingsGroup);
-  s.setValue("last_add_dir", last_add_dir_);
+  s.setValue(kLastAddDir, last_add_dir_);
   s.endGroup();
 
 }
@@ -364,14 +372,23 @@ void TranscodeDialog::Import() {
   last_import_dir_ = path;
   Settings s;
   s.beginGroup(TranscoderSettings::kSettingsGroup);
-  s.setValue("last_import_dir", last_import_dir_);
+  s.setValue(kLastImportDir, last_import_dir_);
   s.endGroup();
 
 }
 
 void TranscodeDialog::SetFilenames(const QStringList &filenames) {
 
+  // The transcoder transcodes whole files, so a file is only added once, like the audio file of the tracks of a CUE sheet.
+  QSet<QString> added_filenames;
+  for (int i = 0; i < ui_->files->topLevelItemCount(); ++i) {
+    added_filenames << ui_->files->topLevelItem(i)->data(0, Qt::UserRole).toString();
+  }
+
   for (const QString &filename : filenames) {
+    if (added_filenames.contains(filename)) continue;
+    added_filenames << filename;
+
     QString name = filename.section(u'/', -1, -1);
     QString path = filename.section(u'/', 0, -2);
 
@@ -458,17 +475,16 @@ QString TranscodeDialog::TrimPath(const QString &path) {
   return path.section(u'/', -1, -1, QString::SectionSkipEmpty);
 }
 
-QString TranscodeDialog::GetOutputFileName(const QString &input_filepath, const QString &input_import_dir, const TranscoderPreset &preset) const {
+QString TranscodeDialog::GetOutputFileName(const QString &input_filepath, const QString &input_import_dir, const TranscoderPreset &preset, UsedFilePaths &used_output_filepaths) const {
 
   QString destination_path = ui_->destination->itemData(ui_->destination->currentIndex()).toString();
   QString output_filepath;
   if (destination_path.isEmpty()) {
     // Keep the original path.
-    output_filepath = input_filepath.section(u'.', 0, -2) + u'.' + preset.extension_;
+    output_filepath = ReplaceExtension(input_filepath, preset.extension_);
   }
   else {
-    QString filename = TrimPath(input_filepath);
-    filename = filename.section(u'.', 0, -2);
+    const QString filename = ReplaceExtension(TrimPath(input_filepath), preset.extension_);
     // If checkbox for preserving import directory structure is checked validate the path exists
     if (ui_->preserve_dir_structure->isChecked()) {
       const QString path = destination_path + u'/' + input_import_dir;
@@ -476,26 +492,67 @@ QString TranscodeDialog::GetOutputFileName(const QString &input_filepath, const 
       if (!dir.exists()) {
         dir.mkpath(u"."_s);
       }
-      output_filepath = path + u'/' + filename + u'.' + preset.extension_;
+      output_filepath = path + u'/' + filename;
     }
     // Otherwise no modifications to the output path
     else {
-      output_filepath = destination_path + u'/' + filename + u'.' + preset.extension_;
+      output_filepath = destination_path + u'/' + filename;
     }
   }
 
   if (output_filepath.isEmpty()) return QString();
 
-  if (QFileInfo::exists(output_filepath)) {
-    QFileInfo fileinfo(output_filepath);
-    const QString original_filename = fileinfo.completeBaseName();
-    for (int i = 1; fileinfo.exists(); ++i) {
-      fileinfo.setFile(QStringLiteral("%1/%2-%3.%4").arg(fileinfo.path(), original_filename).arg(i).arg(fileinfo.suffix()));
+  return UniqueFilePath(output_filepath, used_output_filepaths);
+
+}
+
+QString TranscodeDialog::ReplaceExtension(const QString &filepath, const QString &extension) {
+
+  // Only a dot in the file name starts the extension, not a dot in a directory name, and a file name starting with a dot, like a hidden file, has no extension.
+  const qsizetype filename_start = filepath.lastIndexOf(u'/') + 1;
+  const qsizetype extension_start = filepath.lastIndexOf(u'.');
+  const QString filepath_without_extension = extension_start > filename_start ? filepath.left(extension_start) : filepath;
+
+  return filepath_without_extension + u'.' + extension;
+
+}
+
+QString TranscodeDialog::UniqueFilePath(const QString &filepath, UsedFilePaths &used_filepaths) {
+
+  // The directory is only resolved once, since all the paths which are tried are in the same directory.
+  const QFileInfo fileinfo(filepath);
+  const QString directory = Transcoder::OutputDirectory(filepath);
+  const auto key = [&directory](const QString &filename) { return Transcoder::OutputKey(directory, filename); };
+  // Symbolic links are never used, also dangling links, since they could point to the output file of another file.
+  const auto is_used = [&used_filepaths, &fileinfo, &key](const QString &filename) {
+    const QFileInfo fileinfo_used(fileinfo.path() + QLatin1Char('/') + filename);
+    return used_filepaths.keys.contains(key(filename)) || fileinfo_used.exists() || fileinfo_used.isSymLink();
+  };
+
+  QString unique_filepath = filepath;
+  QString filename = fileinfo.fileName();
+  if (is_used(filename)) {
+    // Start with the number after the last number used for this path, otherwise all the numbers would be tried again for each file with the same name.
+    const QString original_key = key(filename);
+    int i = used_filepaths.next_numbers.value(original_key, 1);
+    for (; i < 1000000; ++i) {
+      filename = QStringLiteral("%1-%2.%3").arg(fileinfo.completeBaseName(), QString::number(i), fileinfo.suffix());
+      if (!is_used(filename)) break;
     }
-    output_filepath = fileinfo.filePath();
+    used_filepaths.next_numbers.insert(original_key, i + 1);
+    unique_filepath = fileinfo.path() + QLatin1Char('/') + filename;
   }
 
-  return output_filepath;
+  used_filepaths.keys.insert(key(filename));
+
+  return unique_filepath;
+
+}
+
+QString TranscodeDialog::FilePathKey(const QString &filepath) {
+
+  // The same keys as the transcoder, so the outputs are compared the same way.
+  return Transcoder::OutputKey(filepath);
 
 }
 

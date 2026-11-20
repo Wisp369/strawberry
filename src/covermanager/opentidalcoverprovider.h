@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2024-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2024-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -22,6 +22,7 @@
 
 #include "config.h"
 
+#include <QMap>
 #include <QQueue>
 #include <QVariant>
 #include <QString>
@@ -43,6 +44,15 @@ class OpenTidalCoverProvider : public JsonCoverProvider {
 
   bool StartSearch(const QString &artist, const QString &album, const QString &title, const int id) override;
   void CancelSearch(const int id) override;
+
+  bool supports_custom_api_credentials() const override { return true; }
+  bool has_compiled_api_credentials() const override;
+  QString api_credentials_settings_group() const override;
+  QString api_credentials_use_custom_key() const override;
+  QString api_credentials_id_key() const override;
+  QString api_credentials_secret_key() const override;
+
+  void ReloadSettings() override;
 
  private:
   class ArtworkRequest {
@@ -107,21 +117,26 @@ class OpenTidalCoverProvider : public JsonCoverProvider {
   void SendAlbumCoverRequest(SearchRequestPtr search_request, AlbumCoverRequestPtr albumcover_request);
   void AddArtworkRequest(SearchRequestPtr search_request, AlbumCoverRequestPtr albumcover_request, const QString &artwork_id);
   void SendArtworkRequest(SearchRequestPtr search_request, AlbumCoverRequestPtr albumcover_request, ArtworkRequestPtr artwork_request);
+  void FinishSearch(SearchRequestPtr search_request);
   void FinishAllSearches();
   void Error(const QString &error, const QVariant &debug = QVariant()) override;
 
  private Q_SLOTS:
-  void OAuthFinished(const bool success, const QString &error = QString());
+  void OAuthFinished(const bool success, const QString &error = QString(), const bool invalid_grant = false);
   void FlushRequests();
   void HandleSearchReply(QNetworkReply *reply, OpenTidalCoverProvider::SearchRequestPtr search_request);
-  void HandleAlbumCoverReply(QNetworkReply *reply, SearchRequestPtr search_request, AlbumCoverRequestPtr albumcover_request);
-  void HandleArtworkReply(QNetworkReply *reply, SearchRequestPtr search_request, AlbumCoverRequestPtr albumcover_request, ArtworkRequestPtr artwork_request);
+  void HandleAlbumCoverReply(QNetworkReply *reply, OpenTidalCoverProvider::SearchRequestPtr search_request, OpenTidalCoverProvider::AlbumCoverRequestPtr albumcover_request);
+  void HandleArtworkReply(QNetworkReply *reply, OpenTidalCoverProvider::SearchRequestPtr search_request, OpenTidalCoverProvider::AlbumCoverRequestPtr albumcover_request, OpenTidalCoverProvider::ArtworkRequestPtr artwork_request);
 
  private:
   OAuthenticator *oauth_;
   QTimer *timer_flush_requests_;
+  QString client_id_;
+  QString client_secret_;
+  bool api_credentials_initialized_;
   bool login_in_progress_;
   QDateTime last_login_attempt_;
+  QMap<int, SearchRequestPtr> search_requests_;
   QQueue<QueuedSearchRequestPtr> search_requests_queue_;
   QQueue<QueuedAlbumCoverRequestPtr> albumcover_requests_queue_;
   QQueue<QueuedArtworkRequestPtr> artwork_requests_queue_;

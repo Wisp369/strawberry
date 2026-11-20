@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2018-2023, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -19,8 +19,11 @@
 
 #include "config.h"
 
+#include <utility>
+
 #include <QList>
 #include <QString>
+#include <QStringList>
 #include <QSettings>
 
 #include "core/song.h"
@@ -47,20 +50,25 @@ void ScrobblerSettingsService::ReloadSettings() {
 
   Settings s;
   s.beginGroup(ScrobblerSettings::kSettingsGroup);
-  enabled_ = s.value("enabled", false).toBool();
-  offline_ = s.value("offline", false).toBool();
-  scrobble_button_ = s.value("scrobble_button", false).toBool();
-  love_button_ = s.value("love_button", false).toBool();
-  submit_delay_ = s.value("submit", 0).toInt();
-  prefer_albumartist_ = s.value("albumartist", false).toBool();
-  show_error_dialog_ = s.value("show_error_dialog", true).toBool();
-  strip_remastered_ = s.value("strip_remastered", true).toBool();
-  const QStringList sources = s.value("sources").toStringList();
-  s.endGroup();
+  enabled_ = s.value(ScrobblerSettings::kEnabled, ScrobblerSettings::kDefaultEnabled).toBool();
+  offline_ = s.value(ScrobblerSettings::kOffline, ScrobblerSettings::kDefaultOffline).toBool();
+  scrobble_button_ = s.value(ScrobblerSettings::kScrobbleButton, ScrobblerSettings::kDefaultScrobbleButton).toBool();
+  love_button_ = s.value(ScrobblerSettings::kLoveButton, ScrobblerSettings::kDefaultLoveButton).toBool();
+  submit_delay_ = s.value(ScrobblerSettings::kSubmit, ScrobblerSettings::kDefaultSubmit).toInt();
+  prefer_albumartist_ = s.value(ScrobblerSettings::kAlbumArtist, ScrobblerSettings::kDefaultAlbumArtist).toBool();
+  show_error_dialog_ = s.value(ScrobblerSettings::kShowErrorDialog, ScrobblerSettings::kDefaultShowErrorDialog).toBool();
+  strip_remastered_ = s.value(ScrobblerSettings::kStripRemastered, ScrobblerSettings::kDefaultStripRemastered).toBool();
+  const bool has_sources = s.contains(ScrobblerSettings::kSources);
+  const QStringList sources = s.value(ScrobblerSettings::kSources).toStringList();
 
   sources_.clear();
 
-  if (sources.isEmpty()) {
+  if (has_sources) {
+    for (const QString &source : std::as_const(sources)) {
+      sources_ << Song::SourceFromText(source);
+    }
+  }
+  else {
     sources_ << Song::Source::Unknown
              << Song::Source::LocalFile
              << Song::Source::Collection
@@ -70,15 +78,15 @@ void ScrobblerSettingsService::ReloadSettings() {
              << Song::Source::Tidal
              << Song::Source::Subsonic
              << Song::Source::Qobuz
-             << Song::Source::Spotify
              << Song::Source::SomaFM
-             << Song::Source::RadioParadise;
+             << Song::Source::RadioParadise
+             << Song::Source::Spotify
+             << Song::Source::RadioBrowser
+             << Song::Source::Plex
+             << Song::Source::Jellyfin;
   }
-  else {
-    for (const QString &source : sources) {
-      sources_ << Song::SourceFromText(source);
-    }
-  }
+
+  s.endGroup();
 
   Q_EMIT ScrobblingEnabledChanged(enabled_);
   Q_EMIT ScrobbleButtonVisibilityChanged(scrobble_button_);
@@ -93,7 +101,7 @@ void ScrobblerSettingsService::ToggleScrobbling() {
 
   Settings s;
   s.beginGroup(ScrobblerSettings::kSettingsGroup);
-  s.setValue("enabled", enabled_);
+  s.setValue(ScrobblerSettings::kEnabled, enabled_);
   s.endGroup();
 
   if (enabled_ != enabled_old_) Q_EMIT ScrobblingEnabledChanged(enabled_);
@@ -107,7 +115,7 @@ void ScrobblerSettingsService::ToggleOffline() {
 
   Settings s;
   s.beginGroup(ScrobblerSettings::kSettingsGroup);
-  s.setValue("offline", offline_);
+  s.setValue(ScrobblerSettings::kOffline, offline_);
   s.endGroup();
 
   if (offline_ != offline_old_) { Q_EMIT ScrobblingOfflineChanged(offline_); }

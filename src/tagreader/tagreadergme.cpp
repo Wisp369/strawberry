@@ -1,6 +1,7 @@
 /*
  * Strawberry Music Player
  * Copyright 2022, Eoin O'Neill <eoinoneill1991@gmail.com>
+ * Copyright 2022-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -62,7 +63,7 @@ quint32 GME::UnpackBytes32(const char *const bytes, size_t length) {
 
   quint32 value = 0;
   for (size_t i = 0; i < length; i++) {
-    value |= static_cast<unsigned char>(bytes[i]) << (8 * i);
+    value |= static_cast<quint32>(static_cast<unsigned char>(bytes[i])) << (8 * i);
   }
 
   return value;
@@ -93,23 +94,24 @@ TagReaderResult GME::SPC::Read(const QFileInfo &fileinfo, Song *song) {
   const QByteArray id6_status = file.read(1);
   const bool has_id6 = id6_status.length() >= 1 && id6_status[0] == static_cast<char>(xID6_STATUS::ON);
 
+  // The strings are decoded to QString and set as QString, a std::string would be decoded as Latin-1 again by the TagLib::String setters, which garbles non-ASCII characters.
   file.seek(SONG_TITLE_OFFSET);
-  song->set_title(QString::fromLatin1(file.read(32)).toStdString());
+  song->set_title(ReadFixedString(file.read(32)));
 
   file.seek(GAME_TITLE_OFFSET);
-  song->set_album(QString::fromLatin1(file.read(32)).toStdString());
+  song->set_album(ReadFixedString(file.read(32)));
 
   file.seek(ARTIST_OFFSET);
-  song->set_artist(QString::fromLatin1(file.read(32)).toStdString());
+  song->set_artist(ReadFixedString(file.read(32)));
 
   file.seek(INTRO_LENGTH_OFFSET);
   QByteArray length_bytes = file.read(INTRO_LENGTH_SIZE);
   if (length_bytes.size() >= INTRO_LENGTH_SIZE) {
     quint64 length_in_sec = ConvertSPCStringToNum(length_bytes);
 
-    if (length_in_sec <= 0 || length_in_sec >= 0x1FFF) {
+    if (length_in_sec == 0 || length_in_sec >= 0x1FFF) {
       // This means that parsing the length as a string failed, so get value LE.
-      length_in_sec = static_cast<quint64>(length_bytes[0] | (length_bytes[1] << 8) | (length_bytes[2] << 16));
+      length_in_sec = static_cast<quint64>(static_cast<quint8>(length_bytes[0])) | (static_cast<quint64>(static_cast<quint8>(length_bytes[1])) << 8) | (static_cast<quint64>(static_cast<quint8>(length_bytes[2])) << 16);
     }
 
     if (length_in_sec < 0x1FFF) {
@@ -134,7 +136,11 @@ TagReaderResult GME::SPC::Read(const QFileInfo &fileinfo, Song *song) {
   if (has_id6 && file.read(4) == "xid6") {
     QByteArray xid6_head_data = file.read(4);
     if (xid6_head_data.size() >= 4) {
-      qint64 xid6_size = xid6_head_data[0] | (xid6_head_data[1] << 8) | (xid6_head_data[2] << 16) | xid6_head_data[3];
+      // Little-endian 32-bit size. Cast each byte through quint8 to avoid signed-char sign-extension, and shift byte 3 by 24.
+      const qint64 xid6_size = static_cast<quint32>(static_cast<quint8>(xid6_head_data[0]))
+                             | (static_cast<quint32>(static_cast<quint8>(xid6_head_data[1])) << 8)
+                             | (static_cast<quint32>(static_cast<quint8>(xid6_head_data[2])) << 16)
+                             | (static_cast<quint32>(static_cast<quint8>(xid6_head_data[3])) << 24);
       // This should be the size remaining for entire ID6 block, but it seems that most files treat this as the size of the remaining header space...
 
       qLog(Debug) << fileinfo.fileName() << "has ID6 tag.";
@@ -147,7 +153,7 @@ TagReaderResult GME::SPC::Read(const QFileInfo &fileinfo, Song *song) {
         qint8 type = arr[1];
         Q_UNUSED(id);
         Q_UNUSED(type);
-        qint16 length = static_cast<qint16>(arr[2] | (arr[3] << 8));
+        qint16 length = static_cast<qint16>(static_cast<quint8>(arr[2]) | (static_cast<quint8>(arr[3]) << 8));
 
         file.read(GetNextMemAddressAlign32bit(length));
       }
@@ -177,6 +183,14 @@ TagReaderResult GME::SPC::Read(const QFileInfo &fileinfo, Song *song) {
   song->set_filetype(Song::FileType::SPC);
 
   return TagReaderResult::ErrorCode::Success;
+
+}
+
+QString GME::SPC::ReadFixedString(const QByteArray &data) {
+
+  // The fields have a fixed size, and are padded with null characters.
+  const qsizetype null_pos = data.indexOf('\0');
+  return QString::fromLatin1(null_pos == -1 ? data : data.left(null_pos));
 
 }
 
@@ -237,7 +251,8 @@ TagReaderResult GME::VGM::Read(const QFileInfo &fileinfo, Song *song) {
   QByteArray gd3_length_bytes = file.read(4);
   quint32 gd3_length = GME::UnpackBytes32(gd3_length_bytes.constData(), static_cast<size_t>(gd3_length_bytes.size()));
 
-  QByteArray gd3Data = file.read(gd3_length);
+  // Cap to the bytes actually remaining in the file so a crafted length can't trigger a huge allocation.
+  QByteArray gd3Data = file.read(qMin(static_cast<qint64>(gd3_length), file.size() - file.pos()));
   QTextStream fileTagStream(gd3Data, QIODevice::ReadOnly);
   // Stored as 16 bit UTF string, two bytes per letter.
   fileTagStream.setEncoding(QStringConverter::Utf16);
@@ -249,9 +264,9 @@ TagReaderResult GME::VGM::Read(const QFileInfo &fileinfo, Song *song) {
   // VGM standard dictates string tag data exist in specific order.
   // Order alternates between English and Japanese version of data.
   // Read GD3 tag standard for more details.
-  song->set_title(strings[0].toStdString());
-  song->set_album(strings[2].toStdString());
-  song->set_artist(strings[6].toStdString());
+  song->set_title(strings[0]);
+  song->set_album(strings[2]);
+  song->set_artist(strings[6]);
   song->set_year(strings[8].left(4).toInt());
   song->set_length_nanosec(static_cast<qint64>(length * kNsecPerMsec));
   song->set_valid(true);
@@ -272,7 +287,8 @@ bool GME::VGM::GetPlaybackLength(const QByteArray &sample_count_bytes, const QBy
 
   quint64 loop_sample_count = GME::UnpackBytes32(loop_count_bytes.constData(), static_cast<size_t>(loop_count_bytes.size()));
 
-  if (loop_sample_count == 0) {
+  // The loop is part of the samples, a longer loop is invalid, and would make the intro length underflow, so ignore the loop then.
+  if (loop_sample_count == 0 || loop_sample_count > sample_count) {
     out_length = sample_count * 1000 / SAMPLE_TIMEBASE;
     return true;
   }
@@ -361,6 +377,24 @@ TagReaderResult TagReaderGME::SaveSongRating(const QString &filename, const floa
 
   Q_UNUSED(filename);
   Q_UNUSED(rating);
+
+  return TagReaderResult::ErrorCode::Unsupported;
+
+}
+
+TagReaderResult TagReaderGME::SaveSongLyrics(const QString &filename, const QString &lyrics) const {
+
+  Q_UNUSED(filename);
+  Q_UNUSED(lyrics);
+
+  return TagReaderResult::ErrorCode::Unsupported;
+
+}
+
+TagReaderResult TagReaderGME::SaveSongSyncedLyrics(const QString &filename, const QString &synced_lyrics) const {
+
+  Q_UNUSED(filename);
+  Q_UNUSED(synced_lyrics);
 
   return TagReaderResult::ErrorCode::Unsupported;
 

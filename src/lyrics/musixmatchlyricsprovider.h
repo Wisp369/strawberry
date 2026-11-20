@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2020-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2020-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -23,6 +23,7 @@
 #include "config.h"
 
 #include <QList>
+#include <QJsonObject>
 #include <QString>
 #include <QUrl>
 
@@ -40,34 +41,67 @@ class MusixmatchLyricsProvider : public JsonLyricsProvider {
  public:
   explicit MusixmatchLyricsProvider(const SharedPtr<NetworkAccessManager> network, QObject *parent = nullptr);
 
+  bool has_compiled_api_credentials() const override;
+  bool supports_custom_api_credentials() const override { return true; }
+  QString api_credentials_id_label() const override { return tr("App ID"); }
+  QString api_credentials_secret_label() const override { return tr("Signature secret"); }
+  QString api_credentials_settings_group() const override;
+  QString api_credentials_use_custom_key() const override;
+  QString api_credentials_id_key() const override;
+  QString api_credentials_secret_key() const override;
+
+  void ReloadSettings() override;
+
  private:
   struct LyricsSearchContext {
-    explicit LyricsSearchContext() : id(-1) {}
+    explicit LyricsSearchContext() : id(-1), token_retried(false), track_id(0) {}
     int id;
     LyricsSearchRequest request;
-    QList<QUrl> requests_lyrics_;
     LyricsSearchResults results;
+    bool token_retried;
+    // The track Musixmatch matched for the request, which can be a different track than requested.
+    qint64 track_id;
+    QString artist;
+    QString album;
+    QString title;
+  };
+
+  enum class ReplyResult {
+    Body,
+    Retried,
+    Finished
   };
 
   using LyricsSearchContextPtr = SharedPtr<LyricsSearchContext>;
 
-  bool SendSearchRequest(LyricsSearchContextPtr search);
+  QUrl SignedUrl(const QString &endpoint, const ParamList &params) const;
+  QNetworkReply *CreateAndroidGetRequest(const QUrl &url);
+  void RequestUserToken();
   JsonObjectResult ParseJsonObject(QNetworkReply *reply);
-  bool CreateLyricsRequest(LyricsSearchContextPtr search);
-  void SendLyricsRequest(const LyricsSearchRequest &request, const QString &artist, const QString &title);
-  bool SendLyricsRequest(LyricsSearchContextPtr search, const QUrl &url);
-  void EndSearch(LyricsSearchContextPtr search, const QUrl &url = QUrl());
+  void SendLyricsRequest(LyricsSearchContextPtr search);
+  void SendTrackLyricsRequest(LyricsSearchContextPtr search);
+  // Returns Body with the body of the message of the reply, Retried when the request was sent again with a new user token, or Finished when there's nothing more for the search.
+  ReplyResult ParseReply(QNetworkReply *reply, LyricsSearchContextPtr search, QJsonObject &object_body);
+  bool RetryLyricsRequestWithFreshToken(LyricsSearchContextPtr search);
+  void EndSearch(LyricsSearchContextPtr search);
 
  protected Q_SLOTS:
   void StartSearch(const int id, const LyricsSearchRequest &request) override;
 
  private Q_SLOTS:
-  void HandleSearchReply(QNetworkReply *reply, MusixmatchLyricsProvider::LyricsSearchContextPtr search);
-  void HandleLyricsReply(QNetworkReply *reply, MusixmatchLyricsProvider::LyricsSearchContextPtr search, const QUrl &url);
+  void HandleTokenReply(QNetworkReply *reply);
+  void HandleTrackReply(QNetworkReply *reply, MusixmatchLyricsProvider::LyricsSearchContextPtr search);
+  void HandleLyricsReply(QNetworkReply *reply, MusixmatchLyricsProvider::LyricsSearchContextPtr search);
 
  private:
   QList<LyricsSearchContextPtr> requests_search_;
-  bool use_api_;
+  QList<LyricsSearchContextPtr> pending_token_requests_;
+  QString client_id_;
+  QString client_secret_;
+  QString user_token_;
+  bool requesting_user_token_;
+
+  Q_DISABLE_COPY_MOVE(MusixmatchLyricsProvider)
 };
 
 #endif  // MUSIXMATCHLYRICSPROVIDER_H

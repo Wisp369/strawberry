@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  * Copyright 2020, Pascal Below <spezifisch@below.fr>
  *
  * Strawberry is free software: you can redistribute it and/or modify
@@ -25,6 +25,7 @@
 #include <QVariant>
 #include <QString>
 #include <QDateTime>
+#include <QList>
 #include <QTimer>
 
 #include "includes/shared_ptr.h"
@@ -47,12 +48,13 @@ SubsonicScrobbler::SubsonicScrobbler(const SharedPtr<ScrobblerSettingsService> s
     : ScrobblerService(QLatin1String(kName), network, settings, parent),
       service_(service),
       enabled_(false),
-      submitted_(false) {
+      submitted_(false),
+      scrobbled_(false) {
 
   SubsonicScrobbler::ReloadSettings();
 
-  timer_submit_.setSingleShot(true);
-  QObject::connect(&timer_submit_, &QTimer::timeout, this, &SubsonicScrobbler::Submit);
+  timer_send_scrobbles_.setSingleShot(true);
+  QObject::connect(&timer_send_scrobbles_, &QTimer::timeout, this, &SubsonicScrobbler::SendScrobbles);
 
 }
 
@@ -60,7 +62,7 @@ void SubsonicScrobbler::ReloadSettings() {
 
   Settings s;
   s.beginGroup(SubsonicSettings::kSettingsGroup);
-  enabled_ = s.value("serversidescrobbling", false).toBool();
+  enabled_ = s.value(SubsonicSettings::kServerSideScrobbling, SubsonicSettings::kDefaultServerSideScrobbling).toBool();
   s.endGroup();
 
 }
@@ -71,12 +73,32 @@ SubsonicServicePtr SubsonicScrobbler::service() const {
 
 }
 
+void SubsonicScrobbler::Start(const bool initial) {
+
+  Q_UNUSED(initial)
+
+  // Resume the scrobbles that were left pending when scrobbling was switched off or offline mode was switched on.
+  if (!pending_scrobbles_.isEmpty() && !submitted_) {
+    ScheduleSendScrobbles();
+  }
+
+}
+
+void SubsonicScrobbler::Stop() {
+
+  // The pending scrobbles are deliberately left alone, so that Start() can send the scrobbles that this discards the timer for.
+  timer_send_scrobbles_.stop();
+  submitted_ = false;
+
+}
+
 void SubsonicScrobbler::UpdateNowPlaying(const Song &song) {
 
   if (song.source() != Song::Source::Subsonic) return;
 
   song_playing_ = song;
   time_ = QDateTime::currentDateTime();
+  scrobbled_ = false;
 
   if (!song.is_metadata_good() || settings_->offline() || !service()) return;
 
@@ -88,6 +110,7 @@ void SubsonicScrobbler::ClearPlaying() {
 
   song_playing_ = Song();
   time_ = QDateTime();
+  scrobbled_ = false;
 
 }
 
@@ -97,26 +120,51 @@ void SubsonicScrobbler::Scrobble(const Song &song) {
 
   if (settings_->offline()) return;
 
-  if (!submitted_) {
-    submitted_ = true;
-    if (settings_->submit_delay() <= 0) {
-      Submit();
-    }
-    else if (!timer_submit_.isActive()) {
-      timer_submit_.setInterval(static_cast<int>(settings_->submit_delay() * kMsecPerSec));
-      timer_submit_.start();
-    }
+  // Every song is scrobbled, also when the scrobble of the previous song is waiting for the submit delay, but the same play is only scrobbled once.
+  // The pending scrobbles are scheduled also for the same play, they are not scheduled anymore when they were not sent because offline mode was switched on.
+  if (!scrobbled_) {
+    pending_scrobbles_ << PendingScrobble{ song_playing_.song_id(), time_ };
+    scrobbled_ = true;
+  }
+  ScheduleSendScrobbles();
+
+}
+
+void SubsonicScrobbler::ScheduleSendScrobbles() {
+
+  submitted_ = true;
+
+  if (settings_->submit_delay() <= 0) {
+    SendScrobbles();
+  }
+  else if (!timer_send_scrobbles_.isActive()) {
+    timer_send_scrobbles_.setInterval(static_cast<int>(settings_->submit_delay() * kMsecPerSec));
+    timer_send_scrobbles_.start();
   }
 
 }
 
-void SubsonicScrobbler::Submit() {
+void SubsonicScrobbler::SendScrobbles() {
 
-  qLog(Debug) << "SubsonicScrobbler: Submitting scrobble for" << song_playing_.artist() << song_playing_.title();
   submitted_ = false;
 
-  if (settings_->offline() || !service()) return;
+  if (settings_->offline()) return;
 
-  service()->Scrobble(song_playing_.song_id(), true, time_);
+  const QList<PendingScrobble> pending_scrobbles = pending_scrobbles_;
+  pending_scrobbles_.clear();
+  for (const PendingScrobble &pending_scrobble : pending_scrobbles) {
+    qLog(Debug) << "SubsonicScrobbler: Submitting scrobble for song" << pending_scrobble.song_id;
+    SendScrobble(pending_scrobble.song_id, pending_scrobble.time);
+  }
 
 }
+
+void SubsonicScrobbler::SendScrobble(const QString &song_id, const QDateTime &time) {
+
+  // The service is set when the scrobbler is created, the scrobbles can't be sent later without it either.
+  if (!service()) return;
+
+  service()->Scrobble(song_id, true, time);
+
+}
+

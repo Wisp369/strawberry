@@ -39,6 +39,7 @@
 #include "includes/shared_ptr.h"
 #include "core/logging.h"
 #include "core/networkaccessmanager.h"
+#include "utilities/strutils.h"
 #include "qobuzservice.h"
 #include "qobuzbaserequest.h"
 
@@ -96,6 +97,7 @@ QNetworkReply *QobuzBaseRequest::CreateRequest(const QString &ressource_name, co
   QNetworkRequest network_request(url);
   network_request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
   network_request.setHeader(QNetworkRequest::ContentTypeHeader, u"application/x-www-form-urlencoded"_s);
+  network_request.setTransferTimeout(QNetworkRequest::DefaultTransferTimeoutConstant);
   network_request.setRawHeader("X-App-Id", service_->app_id().toUtf8());
   if (authenticated()) {
     network_request.setRawHeader("X-User-Auth-Token", service_->user_auth_token().toUtf8());
@@ -105,8 +107,6 @@ QNetworkReply *QobuzBaseRequest::CreateRequest(const QString &ressource_name, co
   replies_ << reply;
   QObject::connect(reply, &QNetworkReply::sslErrors, this, &QobuzBaseRequest::HandleSSLErrors);
 
-  qLog(Debug) << "Qobuz: Sending request" << url;
-
   return reply;
 
 }
@@ -114,7 +114,7 @@ QNetworkReply *QobuzBaseRequest::CreateRequest(const QString &ressource_name, co
 JsonBaseRequest::JsonObjectResult QobuzBaseRequest::ParseJsonObject(QNetworkReply *reply) {
 
   if (reply->error() != QNetworkReply::NoError && reply->error() < 200) {
-    return ReplyDataResult(ErrorCode::NetworkError, QStringLiteral("%1 (%2)").arg(reply->errorString()).arg(reply->error()));
+    return ReplyDataResult(ErrorCode::NetworkError, QStringLiteral("%1 (%2)").arg(Utilities::RedactUrls(reply->errorString()), QString::number(reply->error())));
   }
 
   JsonObjectResult result(ErrorCode::Success);
@@ -133,7 +133,7 @@ JsonBaseRequest::JsonObjectResult QobuzBaseRequest::ParseJsonObject(QNetworkRepl
         const int code = json_object["code"_L1].toInt();
         const QString message = json_object["message"_L1].toString();
         result.error_code = ErrorCode::APIError;
-        result.error_message = QStringLiteral("%1 (%2)").arg(message).arg(code);
+        result.error_message = QStringLiteral("%1 (%2)").arg(message, QString::number(code));
       }
       else {
         result.json_object = json_document.object();
@@ -148,7 +148,7 @@ JsonBaseRequest::JsonObjectResult QobuzBaseRequest::ParseJsonObject(QNetworkRepl
   if (result.error_code != ErrorCode::APIError) {
     if (reply->error() != QNetworkReply::NoError) {
       result.error_code = ErrorCode::NetworkError;
-      result.error_message = QStringLiteral("%1 (%2)").arg(reply->errorString()).arg(reply->error());
+      result.error_message = QStringLiteral("%1 (%2)").arg(Utilities::RedactUrls(reply->errorString()), QString::number(reply->error()));
     }
     else if (result.http_status_code != 200) {
       result.error_code = ErrorCode::HttpError;

@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  * Copyright 2020, Pascal Below <spezifisch@below.fr>
  *
  * Strawberry is free software: you can redistribute it and/or modify
@@ -24,6 +24,7 @@
 #include "config.h"
 
 #include <QDateTime>
+#include <QList>
 #include <QVariant>
 #include <QString>
 #include <QTimer>
@@ -53,22 +54,40 @@ class SubsonicScrobbler : public ScrobblerService {
   void ClearPlaying() override;
   void Scrobble(const Song &song) override;
 
-  void StartSubmit(const bool initial = false) override { Q_UNUSED(initial) }
+  void Start(const bool initial = false) override;
+  void Stop() override;
+  void ScheduleSendScrobbles();
+
   bool submitted() const override { return submitted_; }
 
   SharedPtr<SubsonicService> service() const;
 
  public Q_SLOTS:
   void WriteCache() override {}
-  void Submit() override;
+
+ protected:
+  // Sends the scrobble to the Subsonic server, virtual for the tests.
+  virtual void SendScrobble(const QString &song_id, const QDateTime &time);
 
  private:
+  void SendScrobbles();
+
+  // The song and time of a scrobble that is pending, since another song can be playing when the scrobble is sent.
+  struct PendingScrobble {
+    QString song_id;
+    QDateTime time;
+  };
+
   const SharedPtr<SubsonicService> service_;
   bool enabled_;
   bool submitted_;
   Song song_playing_;
   QDateTime time_;
-  QTimer timer_submit_;
+  // Whether the song playing was added to the pending scrobbles, it's only scrobbled once, also after the pending scrobbles were sent.
+  bool scrobbled_;
+  // The scrobbles waiting for the submit delay, or for scrobbling to be switched on or offline mode to be switched off.
+  QList<PendingScrobble> pending_scrobbles_;
+  QTimer timer_send_scrobbles_;
 };
 
 #endif  // SUBSONICSCROBBLER_H

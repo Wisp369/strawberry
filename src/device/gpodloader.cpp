@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -39,31 +39,47 @@
 GPodLoader::GPodLoader(const QString &mount_point,
                        const SharedPtr<TaskManager> task_manager,
                        const SharedPtr<CollectionBackend> backend,
-                       const SharedPtr<ConnectedDevice> device,
                        QObject *parent)
     : QObject(parent),
-      device_(device),
       mount_point_(mount_point),
       type_(Song::FileType::Unknown),
       task_manager_(task_manager),
       backend_(backend),
-      abort_(false) {
+      abort_(false),
+      db_(nullptr) {
   original_thread_ = thread();
 }
 
-GPodLoader::~GPodLoader() = default;
+GPodLoader::~GPodLoader() {
+
+  // The device didn't take the database, e.g. because it was deleted while loading.
+  if (db_) {
+    itdb_free(db_);
+    db_ = nullptr;
+  }
+
+}
+
+Itdb_iTunesDB *GPodLoader::TakeDatabase() {
+
+  Itdb_iTunesDB *db = db_;
+  db_ = nullptr;
+  return db;
+
+}
 
 void GPodLoader::LoadDatabase() {
 
   int task_id = task_manager_->StartTask(tr("Loading iPod database"));
   Q_EMIT TaskStarted(task_id);
 
-  Itdb_iTunesDB *db = TryLoad();
+  // Kept here until the device takes it, so it's freed with the loader if the device is deleted before handling LoadFinished.
+  db_ = TryLoad();
 
   moveToThread(original_thread_);
 
   task_manager_->SetTaskFinished(task_id);
-  Q_EMIT LoadFinished(db, !abort_);
+  Q_EMIT LoadFinished(!abort_ && db_ != nullptr);
 
 }
 
@@ -106,13 +122,18 @@ Itdb_iTunesDB *GPodLoader::TryLoad() {
     songs << song;
   }
 
+  // If the load was aborted, don't touch the collection (deleting here without re-adding would wipe it), and don't hand a half-populated database back to the caller.
+  if (abort_) {
+    itdb_free(db);
+    backend_->Close();
+    return nullptr;
+  }
+
   // Need to remove all the existing songs in the database first
   backend_->DeleteSongs(backend_->FindSongsInDirectory(1));
 
-  if (!abort_) {
-    // Add the songs we've just loaded
-    backend_->AddOrUpdateSongs(songs);
-  }
+  // Add the songs we've just loaded
+  backend_->AddOrUpdateSongs(songs);
 
   // This is done in the loader thread so close the unique DB connection.
   backend_->Close();

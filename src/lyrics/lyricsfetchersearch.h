@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -39,30 +39,39 @@ class LyricsFetcherSearch : public QObject {
   Q_OBJECT
 
  public:
-  explicit LyricsFetcherSearch(const quint64 id, const LyricsSearchRequest &request, QObject *parent);
+  // With search, all providers are searched and all results are emitted with SearchFinished, otherwise the best lyrics are emitted with LyricsFetched.
+  // With synced, only the providers with synchronized lyrics are searched, and only lyrics with synchronized lyrics are used.
+  explicit LyricsFetcherSearch(const quint64 id, const LyricsSearchRequest &request, const bool search, const bool synced, QObject *parent);
 
   void Start(SharedPtr<LyricsProviders> lyrics_providers);
   void Cancel();
 
  Q_SIGNALS:
   void SearchFinished(const quint64 id, const LyricsSearchResults &results);
-  void LyricsFetched(const quint64 id, const QString &provider = QString(), const QString &lyrics = QString());
+  void LyricsFetched(const quint64 id, const LyricsSearchResult &result = LyricsSearchResult());
 
  private Q_SLOTS:
   void ProviderSearchFinished(const int id, const LyricsSearchResults &results);
+  void EarlyTimeout();
   void SearchTimeout();
 
  private:
   void CancelRequests();
   void FinishSearch();
   static bool ProviderCompareOrder(LyricsProvider *a, LyricsProvider *b);
-  static bool LyricsSearchResultCompareScore(const LyricsSearchResult &a, const LyricsSearchResult &b);
+  // Returns true if a provider before the given provider in the order of the providers hasn't replied yet.
+  bool ProviderBeforePending(const QString &provider_name) const;
+  bool LyricsSearchResultBetter(const LyricsSearchResult &a, const LyricsSearchResult &b) const;
 
  private:
   quint64 id_;
   const LyricsSearchRequest request_;
+  const bool search_;
+  const bool synced_;
+  QTimer *timer_search_early_timeout_;
   QTimer *timer_search_timeout_;
   LyricsSearchResults results_;
+  QMap<QString, int> provider_orders_;
   QMap<int, LyricsProvider*> pending_requests_;
   bool cancel_requested_;
   bool finished_;

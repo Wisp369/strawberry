@@ -31,14 +31,15 @@
 #include <QObject>
 #include <QFileInfo>
 #include <QList>
+#include <QHash>
 #include <QString>
 #include <QStringList>
 #include <QUrl>
+#include <QVariantList>
 #include <QSqlDatabase>
 
 #include "includes/shared_ptr.h"
 #include "core/song.h"
-#include "collectionfilteroptions.h"
 #include "collectionquery.h"
 #include "collectiondirectory.h"
 
@@ -84,6 +85,9 @@ class CollectionBackendInterface : public QObject {
 
   virtual SharedPtr<Database> db() const = 0;
 
+  // Closes the database connection of the calling thread, which must be done after querying from a concurrent thread.
+  virtual void Close() = 0;
+
   virtual void GetAllSongsAsync(const int id = 0) = 0;
 
   // Get a list of directories in the collection.  Emits DirectoriesDiscovered.
@@ -102,17 +106,17 @@ class CollectionBackendInterface : public QObject {
 
   virtual SongList GetAllSongs() = 0;
 
-  virtual QStringList GetAllArtists(const CollectionFilterOptions &opt = CollectionFilterOptions()) = 0;
-  virtual QStringList GetAllArtistsWithAlbums(const CollectionFilterOptions &opt = CollectionFilterOptions()) = 0;
-  virtual SongList GetArtistSongs(const QString &effective_albumartist, const CollectionFilterOptions &opt = CollectionFilterOptions()) = 0;
-  virtual SongList GetAlbumSongs(const QString &effective_albumartist, const QString &album, const CollectionFilterOptions &opt = CollectionFilterOptions()) = 0;
-  virtual SongList GetSongsByAlbum(const QString &album, const CollectionFilterOptions &opt = CollectionFilterOptions()) = 0;
+  virtual QStringList GetAllArtists() = 0;
+  virtual QStringList GetAllArtistsWithAlbums() = 0;
+  virtual SongList GetArtistSongs(const QString &effective_albumartist) = 0;
+  virtual SongList GetAlbumSongs(const QString &effective_albumartist, const QString &album) = 0;
+  virtual SongList GetSongsByAlbum(const QString &album) = 0;
 
-  virtual SongList GetCompilationSongs(const QString &album, const CollectionFilterOptions &opt = CollectionFilterOptions()) = 0;
+  virtual SongList GetCompilationSongs(const QString &album) = 0;
 
-  virtual AlbumList GetAllAlbums(const CollectionFilterOptions &opt = CollectionFilterOptions()) = 0;
-  virtual AlbumList GetAlbumsByArtist(const QString &artist, const CollectionFilterOptions &opt = CollectionFilterOptions()) = 0;
-  virtual AlbumList GetCompilationAlbums(const CollectionFilterOptions &opt = CollectionFilterOptions()) = 0;
+  virtual AlbumList GetAllAlbums() = 0;
+  virtual AlbumList GetAlbumsByArtist(const QString &artist) = 0;
+  virtual AlbumList GetCompilationAlbums() = 0;
 
   virtual void UpdateEmbeddedAlbumArtAsync(const QString &effective_albumartist, const QString &album, const bool art_embedded) = 0;
   virtual void UpdateManualAlbumArtAsync(const QString &effective_albumartist, const QString &album, const QUrl &art_manual) = 0;
@@ -142,11 +146,11 @@ class CollectionBackend : public CollectionBackendInterface {
  public:
   Q_INVOKABLE explicit CollectionBackend(QObject *parent = nullptr);
 
-  ~CollectionBackend();
+  ~CollectionBackend() override;
 
   void Init(SharedPtr<Database> db, SharedPtr<TaskManager> task_manager, const Song::Source source, const QString &songs_table, const QString &dirs_table = QString(), const QString &subdirs_table = QString());
 
-  void Close();
+  void Close() override;
 
   void ExitAsync();
 
@@ -178,20 +182,21 @@ class CollectionBackend : public CollectionBackendInterface {
 
   SongList GetAllSongs() override;
 
-  QStringList GetAll(const QString &column, const CollectionFilterOptions &filter_options = CollectionFilterOptions());
-  QStringList GetAllArtists(const CollectionFilterOptions &opt = CollectionFilterOptions()) override;
-  QStringList GetAllArtistsWithAlbums(const CollectionFilterOptions &opt = CollectionFilterOptions()) override;
-  SongList GetArtistSongs(const QString &effective_albumartist, const CollectionFilterOptions &opt = CollectionFilterOptions()) override;
-  SongList GetAlbumSongs(const QString &effective_albumartist, const QString &album, const CollectionFilterOptions &opt = CollectionFilterOptions()) override;
-  SongList GetSongsByAlbum(const QString &album, const CollectionFilterOptions &opt = CollectionFilterOptions()) override;
+  QStringList GetAll(const QString &column);
+  QStringList GetAllArtists() override;
+  QStringList GetAllArtistsWithAlbums() override;
+  SongList GetArtistSongs(const QString &effective_albumartist) override;
+  SongList GetAlbumSongs(const QString &effective_albumartist, const QString &album) override;
+  SongList GetSongsByAlbum(const QString &album) override;
 
-  SongList GetCompilationSongs(const QString &album, const CollectionFilterOptions &opt = CollectionFilterOptions()) override;
+  SongList GetCompilationSongs(const QString &album) override;
 
-  AlbumList GetAllAlbums(const CollectionFilterOptions &opt = CollectionFilterOptions()) override;
-  AlbumList GetCompilationAlbums(const CollectionFilterOptions &opt = CollectionFilterOptions()) override;
-  AlbumList GetAlbumsByArtist(const QString &artist, const CollectionFilterOptions &opt = CollectionFilterOptions()) override;
+  AlbumList GetAllAlbums() override;
+  AlbumList GetCompilationAlbums() override;
+  AlbumList GetAlbumsByArtist(const QString &artist) override;
 
   void UpdateEmbeddedAlbumArtAsync(const QString &effective_albumartist, const QString &album, const bool art_embedded) override;
+  void UpdateEmbeddedAlbumArtByUrlsAsync(const QList<QUrl> &urls, const bool art_embedded);
   void UpdateManualAlbumArtAsync(const QString &effective_albumartist, const QString &album, const QUrl &art_manual) override;
   void UnsetAlbumArtAsync(const QString &effective_albumartist, const QString &album) override;
   void ClearAlbumArtAsync(const QString &effective_albumartist, const QString &album, const bool art_unset) override;
@@ -225,13 +230,23 @@ class CollectionBackend : public CollectionBackendInterface {
 
   SongList GetSongsByFingerprint(const QString &fingerprint) override;
 
-  SongList ExecuteQuery(const QString &sql);
+  SongList ExecuteQuery(const QString &sql, const QVariantList &bound_values = QVariantList());
 
   void AddOrUpdateSongsAsync(const SongList &songs);
-  void UpdateSongsBySongIDAsync(const SongMap &new_songs);
+  // Adds and updates the songs by song ID, and deletes the songs not in new_songs, unless delete_missing_songs is false, which is used when some of the songs could not be fetched.
+  void UpdateSongsBySongIDAsync(const SongMap &new_songs, const bool delete_missing_songs = true);
 
   void UpdateSongRatingAsync(const int id, const float rating, const bool save_tags = false);
   void UpdateSongsRatingAsync(const QList<int> &ids, const float rating, const bool save_tags = false);
+
+  // Sets the lyrics, or the synchronized lyrics when synced_lyrics is true, and where they are stored, empty lyrics clear them.
+  // With only_if_empty, the lyrics are only set if the song has none and they were not cleared, so lyrics found automatically do not replace lyrics added or cleared in the meantime.
+  void UpdateSongLyricsAsync(const int id, const bool synced_lyrics, const QString &lyrics, const Song::StorageType storage_type, const bool only_if_empty, const bool save_tags = false);
+  // Updates only the lyrics and their storage type of lyrics_songs, and only the synchronized lyrics, their storage type and the LRC file mtime of synced_lyrics_songs.
+  // Other changes to the songs since they were loaded, including the other lyrics, are kept.
+  void UpdateSongsLyricsAsync(const SongList &lyrics_songs, const SongList &synced_lyrics_songs);
+  // Sets where the lyrics, or the synchronized lyrics when synced_lyrics is true, are stored, only if they are still the expected lyrics stored as expected.
+  void UpdateSongLyricsStorageTypeAsync(const int id, const bool synced_lyrics, const QString &expected_lyrics, const Song::StorageType expected_storage_type, const Song::StorageType storage_type);
 
   void DeleteSongsAsync(const SongList &songs);
   void DeleteSongsByUrlsAsync(const QList<QUrl> &url);
@@ -246,7 +261,10 @@ class CollectionBackend : public CollectionBackendInterface {
   void AddDirectory(const QString &path);
   void RemoveDirectory(const CollectionDirectory &dir);
   void AddOrUpdateSongs(const SongList &songs);
-  void UpdateSongsBySongID(const SongMap &new_songs);
+  // Like AddOrUpdateSongs(), for songs read by a scan, previous_songs are the songs in the collection which the updated songs were made from.
+  // The user set data changed in the collection since then, for example the play count while the song was played during the scan, is kept.
+  void AddOrUpdateScannedSongs(const SongList &songs, const SongList &previous_songs);
+  void UpdateSongsBySongID(const SongMap &new_songs, const bool delete_missing_songs = true);
   void UpdateMTimesOnly(const SongList &songs);
   void DeleteSongs(const SongList &songs);
   void DeleteSongsByUrls(const QList<QUrl> &url);
@@ -255,6 +273,7 @@ class CollectionBackend : public CollectionBackendInterface {
   void DeleteSubdirs(const CollectionSubdirectoryList &subdirs);
   void CompilationsNeedUpdating();
   void UpdateEmbeddedAlbumArt(const QString &effective_albumartist, const QString &album, const bool art_embedded);
+  void UpdateEmbeddedAlbumArtByUrls(const QList<QUrl> &urls, const bool art_embedded);
   void UpdateManualAlbumArt(const QString &effective_albumartist, const QString &album, const QUrl &art_manual);
   void UnsetAlbumArt(const QString &effective_albumartist, const QString &album);
   void ClearAlbumArt(const QString &effective_albumartist, const QString &album, const bool art_unset);
@@ -273,6 +292,9 @@ class CollectionBackend : public CollectionBackendInterface {
 
   void UpdateSongRating(const int id, const float rating, const bool save_tags = false);
   void UpdateSongsRating(const QList<int> &id_list, const float rating, const bool save_tags = false);
+  void UpdateSongLyrics(const int id, const bool synced_lyrics, const QString &lyrics, const int storage_type, const bool only_if_empty, const bool save_tags);
+  void UpdateSongsLyrics(const SongList &lyrics_songs, const SongList &synced_lyrics_songs);
+  void UpdateSongLyricsStorageType(const int id, const bool synced_lyrics, const QString &expected_lyrics, const int expected_storage_type, const int storage_type);
 
   void UpdateLastSeen(const int directory_id, const int expire_unavailable_songs_days);
   void ExpireSongs(const int directory_id, const int expire_unavailable_songs_days);
@@ -293,6 +315,7 @@ class CollectionBackend : public CollectionBackendInterface {
   void TotalArtistCountUpdated(const int count);
   void TotalAlbumCountUpdated(const int count);
   void SongsRatingChanged(const SongList &songs, const bool save_tags);
+  void SongsLyricsChanged(const SongList &songs, const bool save_lyrics_tags, const bool save_synced_lyrics_tags);
 
   void ExitFinished();
 
@@ -300,19 +323,21 @@ class CollectionBackend : public CollectionBackendInterface {
 
  private:
   struct CompilationInfo {
-    CompilationInfo() : has_compilation_detected(0), has_not_compilation_detected(0) {}
-
-    QList<QUrl> urls;
+    // Each URL once, CUE sheet songs share the URL of the file.
+    QList<QUrl> urls_compilation_detected;
+    QList<QUrl> urls_not_compilation_detected;
     QStringList artists;
-
-    int has_compilation_detected;
-    int has_not_compilation_detected;
   };
 
   bool UpdateCompilations(const QSqlDatabase &db, SongList &changed_songs, const QUrl &url, const bool compilation_detected);
-  AlbumList GetAlbums(const QString &artist, const QString &album_artist, const bool compilation_required = false, const CollectionFilterOptions &opt = CollectionFilterOptions());
-  AlbumList GetAlbums(const QString &artist, const bool compilation_required, const CollectionFilterOptions &opt = CollectionFilterOptions());
+  static QString AlbumWhereClause(const QString &effective_albumartist);
+  SongList GetAlbumSongsForArtUpdate(const QSqlDatabase &db, const QString &effective_albumartist, const QString &album);
+  AlbumList GetAlbums(const QString &artist, const QString &album_artist, const bool compilation_required = false);
+  AlbumList GetAlbums(const QString &artist, const bool compilation_required);
   CollectionSubdirectoryList SubdirsInDirectory(const int id, QSqlDatabase &db);
+
+  // previous_songs are the songs which updated songs were made from, by song ID, the user set data changed in the database since then is kept.
+  void AddOrUpdateSongsInternal(const SongList &songs, const QHash<int, Song> &previous_songs);
 
   Song GetSongById(const int id, QSqlDatabase &db);
   SongList GetSongsById(const QStringList &ids, QSqlDatabase &db);

@@ -1,6 +1,7 @@
 /*
  * Strawberry Music Player
  * Copyright 2026, Malte Zilinski <malte@zilinski.eu>
+ * Copyright 2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -23,6 +24,7 @@
 #include <QObject>
 #include <QPair>
 #include <QList>
+#include <QHash>
 #include <QString>
 #include <QUrl>
 
@@ -30,7 +32,6 @@
 #include "radiochannel.h"
 
 class QNetworkReply;
-class QDnsLookup;
 
 class TaskManager;
 class NetworkAccessManager;
@@ -40,7 +41,7 @@ class RadioBrowserService : public RadioService {
 
  public:
   explicit RadioBrowserService(const SharedPtr<TaskManager> task_manager, const SharedPtr<NetworkAccessManager> network, QObject *parent = nullptr);
-  ~RadioBrowserService();
+  ~RadioBrowserService() override;
 
   QUrl Homepage() override;
   QUrl Donate() override;
@@ -53,7 +54,8 @@ class RadioBrowserService : public RadioService {
               const QString &language = QString(),
               const QString &order = QString(),
               const int limit = 100,
-              const int offset = 0);
+              const int offset = 0,
+              const bool hide_broken = true);
 
   void FetchCountries();
 
@@ -66,7 +68,6 @@ class RadioBrowserService : public RadioService {
   void GetChannels() override;
 
  private Q_SLOTS:
-  void DnsLookupFinished();
   void ServerTestReply(QNetworkReply *reply);
   void SearchReply(QNetworkReply *reply, const int task_id, const int limit);
   void CountriesReply(QNetworkReply *reply);
@@ -74,9 +75,12 @@ class RadioBrowserService : public RadioService {
  private:
   void DiscoverServer();
   void TestServer(const QString &hostname);
+  void AbortSearches();
 
   QList<QNetworkReply*> replies_;
-  QDnsLookup *dns_lookup_;
+  // Search replies with their task ID, so a new search can abort the previous ones.
+  QHash<QNetworkReply*, int> search_replies_;
+  QList<int> pending_search_tasks_;
   QUrl server_url_;
   bool server_discovered_;
 
@@ -87,15 +91,17 @@ class RadioBrowserService : public RadioService {
     QString tag;
     QString language;
     QString order;
-    int limit;
-    int offset;
+    int limit{};
+    int offset{};
+    bool hide_broken{};
   };
   PendingSearch pending_search_;
   bool has_pending_search_;
   bool has_pending_countries_;
 
-  static const QStringList kFallbackServers;
-  int fallback_index_;
+  static const QStringList kServers;
+  int server_index_;
+  int servers_tried_;
 };
 
 #endif  // RADIOBROWSERSERVICE_H

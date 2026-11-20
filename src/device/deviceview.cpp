@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -158,7 +158,7 @@ void DeviceItemDelegate::paint(QPainter *painter, const QStyleOptionViewItem &op
     painter->setPen(option.palette.color(QPalette::HighlightedText));
   }
   else {
-    if (Utilities::IsColorDark(option.palette.color(QPalette::Window))) {
+    if (Utilities::IsPaletteDark(option.palette, QPalette::Base, QPalette::Text)) {
       painter->setPen(option.palette.color(QPalette::Midlight).lighter().lighter());
     }
     else {
@@ -228,6 +228,7 @@ void DeviceView::Init(const SharedPtr<TaskManager> task_manager,
   properties_dialog_->Init(device_manager_);
 
   organize_dialog_ = make_unique<OrganizeDialog>(task_manager, tagreader_client, nullptr, this);
+  organize_dialog_->SetCollectionDirectoryModel(collection_directory_model);
   organize_dialog_->SetDestinationModel(collection_directory_model);
 
 }
@@ -361,7 +362,12 @@ void DeviceView::Forget() {
 }
 
 void DeviceView::Properties() {
-  properties_dialog_->ShowDevice(MapToDevice(menu_index_));
+
+  const QModelIndex device_idx = MapToDevice(menu_index_);
+  if (!device_idx.isValid()) return;
+
+  properties_dialog_->ShowDevice(device_idx);
+
 }
 
 void DeviceView::mouseDoubleClickEvent(QMouseEvent *e) {
@@ -396,6 +402,41 @@ SongList DeviceView::GetSelectedSongs() const {
 
 }
 
+DeviceView::StorageSongsList DeviceView::GetSelectedSongsByStorage() const {
+
+  StorageSongsList storage_songs_list;
+  const QModelIndexList selected_merged_indexes = selectionModel()->selectedRows();
+  for (const QModelIndex &merged_index : selected_merged_indexes) {
+    const QModelIndex collection_index = MapToCollection(merged_index);
+    if (!collection_index.isValid()) continue;
+
+    const CollectionModel *collection = qobject_cast<const CollectionModel*>(collection_index.model());
+    if (!collection) continue;
+
+    const QModelIndex device_index = FindParentDevice(merged_index);
+    if (!device_index.isValid()) continue;
+
+    AddStorageSongs(&storage_songs_list, device_index.data(MusicStorage::Role_Storage).value<SharedPtr<MusicStorage>>(), collection->GetChildSongs(collection_index));
+  }
+  return storage_songs_list;
+
+}
+
+void DeviceView::AddStorageSongs(StorageSongsList *storage_songs_list, const SharedPtr<MusicStorage> &storage, const SongList &songs) {
+
+  if (!storage || songs.isEmpty()) return;
+
+  for (StorageSongs &storage_songs : *storage_songs_list) {
+    if (storage_songs.storage == storage) {
+      storage_songs.songs << songs;
+      return;
+    }
+  }
+
+  storage_songs_list->append(StorageSongs{storage, songs});
+
+}
+
 void DeviceView::Load() {
 
   QMimeData *q_mimedata = model()->mimeData(selectedIndexes());
@@ -422,23 +463,19 @@ void DeviceView::OpenInNewPlaylist() {
 
 void DeviceView::Delete() {
 
-  QModelIndexList selected_indexes = selectedIndexes();
-
-  if (selected_indexes.isEmpty()) return;
-
-  // Take the device of the first selected item
-  QModelIndex device_index = FindParentDevice(selected_indexes[0]);
-  if (!device_index.isValid()) return;
+  const StorageSongsList storage_songs_list = GetSelectedSongsByStorage();
+  if (storage_songs_list.isEmpty()) return;
 
   if (QMessageBox::question(this, tr("Delete files"), tr("These files will be deleted from the device, are you sure you want to continue?"), QMessageBox::Yes, QMessageBox::Cancel) != QMessageBox::Yes) {
     return;
   }
 
-  SharedPtr<MusicStorage> storage = device_index.data(MusicStorage::Role_Storage).value<SharedPtr<MusicStorage>>();
-
-  DeleteFiles *delete_files = new DeleteFiles(task_manager_, storage, false);
-  QObject::connect(delete_files, &DeleteFiles::Finished, this, &DeviceView::DeleteFinished);
-  delete_files->Start(GetSelectedSongs());
+  // The selection can contain songs of more than one device, they are deleted from the device they are on.
+  for (const StorageSongs &storage_songs : storage_songs_list) {
+    DeleteFiles *delete_files = new DeleteFiles(task_manager_, storage_songs.storage, false);
+    QObject::connect(delete_files, &DeleteFiles::Finished, this, &DeviceView::DeleteFinished);
+    delete_files->Start(storage_songs.songs);
+  }
 
 }
 
@@ -451,6 +488,19 @@ void DeviceView::Organize() {
     filenames << song.url().toLocalFile();
   }
 
+  // Empty directories left by moving the songs are removed inside the directories of the devices they are on.
+  QStringList source_roots;
+  const QModelIndexList selected_indexes = selectionModel()->selectedRows();
+  for (const QModelIndex &selected_index : selected_indexes) {
+    const QModelIndex device_index = FindParentDevice(selected_index);
+    if (!device_index.isValid()) continue;
+    SharedPtr<MusicStorage> storage = device_index.data(MusicStorage::Role_Storage).value<SharedPtr<MusicStorage>>();
+    if (storage && !storage->LocalPath().isEmpty() && !source_roots.contains(storage->LocalPath())) {
+      source_roots << storage->LocalPath();
+    }
+  }
+  organize_dialog_->SetSourceRoots(source_roots);
+
   organize_dialog_->SetCopy(true);
   organize_dialog_->SetFilenames(filenames);
   organize_dialog_->show();
@@ -462,13 +512,13 @@ void DeviceView::Unmount() {
   device_manager_->Unmount(device_idx);
 }
 
-void DeviceView::DeleteFinished(const SongList &songs_with_errors) {
+void DeviceView::DeleteFinished(const SongList &songs_with_errors, const QStringList &log) {
 
-  if (songs_with_errors.isEmpty()) return;
+  if (songs_with_errors.isEmpty() && log.isEmpty()) return;
 
   OrganizeErrorDialog *dialog = new OrganizeErrorDialog(this);
-  dialog->Show(OrganizeErrorDialog::OperationType::Delete, songs_with_errors);
-  // It deletes itself when the user closes it
+  dialog->setAttribute(Qt::WA_DeleteOnClose);
+  dialog->Show(OrganizeErrorDialog::OperationType::Delete, songs_with_errors, log);
 
 }
 

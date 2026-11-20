@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2019-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -22,6 +22,9 @@
 
 #include "config.h"
 
+#include <atomic>
+#include <functional>
+
 #include <QObject>
 #include <QList>
 #include <QQueue>
@@ -29,11 +32,11 @@
 #include <QImage>
 #include <QMutex>
 
-#include "includes/mutex_protected.h"
 #include "core/song.h"
 
 #include "tagreadertaglib.h"
 #include "tagreadergme.h"
+#include "tagreaderfilelocks.h"
 #include "tagreaderrequest.h"
 #include "tagreaderresult.h"
 #include "tagreaderreply.h"
@@ -54,9 +57,9 @@ class TagReaderClient : public QObject {
  public:
   explicit TagReaderClient(QObject *parent = nullptr);
 
-  static TagReaderClient *Instance() { return sInstance; }
-
   void Start();
+  // Stops processing the requests reading files when the application starts exiting, the requests writing to files are still processed until the tagreader exits.
+  void AbortReads();
   void ExitAsync();
 
   using SaveOption = SaveTagsOption;
@@ -66,7 +69,7 @@ class TagReaderClient : public QObject {
   [[nodiscard]] TagReaderReplyPtr IsMediaFileAsync(const QString &filename);
 
   TagReaderResult ReadFileBlocking(const QString &filename, Song *song);
-  [[nodiscard]] TagReaderReadFileReplyPtr ReadFileAsync(const QString &filename);
+  [[nodiscard]] TagReaderReadFileReplyPtr ReadFileAsync(const QString &filename, const Song &song = Song());
 
 #ifdef HAVE_STREAMTAGREADER
   TagReaderResult ReadStreamBlocking(const QUrl &url, const QString &filename, const quint64 size, const quint64 mtime, const QString &token_type, const QString &access_token, Song *song);
@@ -75,6 +78,10 @@ class TagReaderClient : public QObject {
 
   TagReaderResult WriteFileBlocking(const QString &filename, const Song &song, const SaveTagsOptions save_tags_options = SaveTagsOption::Tags, const SaveTagCoverData &save_tag_cover_data = SaveTagCoverData(), const TagID3v2Version tag_id3v2_version = TagID3v2Version::Default);
   [[nodiscard]] TagReaderReplyPtr WriteFileAsync(const QString &filename, const Song &song, const SaveTagsOptions save_tags_options = SaveTagsOption::Tags, const SaveTagCoverData &save_tag_cover_data = SaveTagCoverData(), const TagID3v2Version tag_id3v2_version = TagID3v2Version::Default);
+  // Reads the tags from the file, changes them with update_song, and writes them, so only the changed tags are written, the other tags are kept as they are in the file.
+  // update_song is called in the tagreader thread, it returns false when the tags can't be changed, then the file is not written.
+  // The file is read when the request is processed, after the requests enqueued before, and the request is processed when exiting like the other writes.
+  [[nodiscard]] TagReaderReplyPtr UpdateFileAsync(const QString &filename, const std::function<bool(Song *song)> &update_song);
 
   TagReaderResult LoadCoverDataBlocking(const QString &filename, QByteArray &data);
   TagReaderResult LoadCoverImageBlocking(const QString &filename, QImage &image);
@@ -90,12 +97,19 @@ class TagReaderClient : public QObject {
   [[nodiscard]] TagReaderReplyPtr SaveSongRatingAsync(const QString &filename, const float rating);
   TagReaderResult SaveSongRatingBlocking(const QString &filename, const float rating);
 
+  [[nodiscard]] TagReaderReplyPtr SaveSongLyricsAsync(const QString &filename, const QString &lyrics);
+  TagReaderResult SaveSongLyricsBlocking(const QString &filename, const QString &lyrics);
+
+  [[nodiscard]] TagReaderReplyPtr SaveSongSyncedLyricsAsync(const QString &filename, const QString &synced_lyrics);
+  TagReaderResult SaveSongSyncedLyricsBlocking(const QString &filename, const QString &synced_lyrics);
+
  private:
   bool HaveRequests() const;
   void EnqueueRequest(TagReaderRequestPtr request);
   TagReaderRequestPtr DequeueRequest();
   void ProcessRequestsAsync();
   void ProcessRequest(TagReaderRequestPtr request);
+  static bool IsWriteRequest(TagReaderRequestPtr request);
 
  Q_SIGNALS:
   void ExitFinished();
@@ -109,15 +123,20 @@ class TagReaderClient : public QObject {
   void SaveSongsRatingAsync(const SongList &songs);
 
  private:
-  static TagReaderClient *sInstance;
-
   QThread *original_thread_;
   QQueue<TagReaderRequestPtr> requests_;
   mutable QMutex mutex_requests_;
+  // A file is locked for writing while writing its tags, and for reading while reading it, the blocking functions are also called from other threads than the queued requests, like the GUI thread.
+  // Two writes to the same file at once can corrupt it, and on Windows a file which is open for reading can't be opened for writing, and the other way around, so a read at the same time makes the write fail.
+  // Each file has its own lock, so reading a file doesn't wait for writing another file, which can take long for large files.
+  mutable TagReaderFileLocks file_locks_;
   TagReaderTagLib tagreader_;
   TagReaderGME gmereader_;
-  mutex_protected<bool> abort_;
-  mutex_protected<bool> processing_;
+  // Set when exiting, the requests reading files are dropped, but the requests writing to files are still processed, so changes to the tags are not lost.
+  std::atomic<bool> abort_;
+  // Set when the tagreader exited and moved back to the original thread.
+  std::atomic<bool> exited_;
+  std::atomic<bool> processing_;
 };
 
 #endif  // TAGREADERCLIENT_H

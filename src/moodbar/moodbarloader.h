@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2012, David Sansome <me@davidsansome.com>
- * Copyright 2019-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -35,6 +35,7 @@
 class QThread;
 class QByteArray;
 class QNetworkDiskCache;
+class QAbstractNetworkCache;
 
 class MoodbarLoader : public QObject {
   Q_OBJECT
@@ -69,6 +70,11 @@ class MoodbarLoader : public QObject {
   void ReloadSettings();
 
   LoadResult Load(const QUrl &url, const bool has_cue);
+
+  // Saves the moodbar data of the file in the cache, the saving is cancelled when the data isn't written.
+  static bool SaveToCache(QAbstractNetworkCache *cache, const QString &filename, const QByteArray &data);
+  // Saves the moodbar data in the mood file, which is replaced when all the data is written.
+  static bool SaveMoodFile(const QString &mood_filename, const QByteArray &data);
 
  private:
   static QStringList MoodFilenames(const QString &song_filename);

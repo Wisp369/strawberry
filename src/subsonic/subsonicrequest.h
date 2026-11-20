@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2019-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -37,11 +37,12 @@
 #include <QUrl>
 #include <QJsonObject>
 
+#include "includes/shared_ptr.h"
 #include "core/song.h"
 #include "subsonicbaserequest.h"
 
-class QNetworkAccessManager;
 class QNetworkReply;
+class NetworkAccessManager;
 class SubsonicService;
 class SubsonicUrlHandler;
 class NetworkTimeouts;
@@ -50,7 +51,7 @@ class SubsonicRequest : public SubsonicBaseRequest {
   Q_OBJECT
 
  public:
-  explicit SubsonicRequest(SubsonicService *service, SubsonicUrlHandler *url_handler, QObject *parent = nullptr);
+  explicit SubsonicRequest(SubsonicService *service, SubsonicUrlHandler *url_handler, const SharedPtr<NetworkAccessManager> network, QObject *parent = nullptr);
   ~SubsonicRequest() override;
 
   void ReloadSettings();
@@ -91,7 +92,7 @@ class SubsonicRequest : public SubsonicBaseRequest {
   void AddAlbumsRequest(const int offset = 0, const int size = 500);
   void FlushAlbumsRequests();
 
-  void AlbumsFinishCheck(const int offset = 0, const int size = 0, const int albums_received = 0);
+  void AlbumsFinishCheck(const int offset = 0, const int size = 0, const int albums_received = 0, const int albums_added = 0);
   void SongsFinishCheck();
 
   void AddAlbumSongsRequest(const QString &artist_id, const QString &album_id, const QString &album_artist, const int offset = 0);
@@ -105,12 +106,12 @@ class SubsonicRequest : public SubsonicBaseRequest {
   void AlbumCoverFinishCheck();
 
   void FinishCheck();
+  void AbortReplies(QList<QNetworkReply*> &replies);
   static void Warn(const QString &error, const QVariant &debug = QVariant());
   void Error(const QString &error, const QVariant &debug = QVariant()) override;
 
   SubsonicService *service_;
   SubsonicUrlHandler *url_handler_;
-  QNetworkAccessManager *network_;
   NetworkTimeouts *timeouts_;
 
   bool finished_;
@@ -137,6 +138,7 @@ class SubsonicRequest : public SubsonicBaseRequest {
   QMap<QString, QUrl> cover_urls_;
   QStringList errors_;
   bool no_results_;
+  bool album_without_songs_received_;
   QList<QNetworkReply*> replies_;
   QList<QNetworkReply*> album_cover_replies_;
 };

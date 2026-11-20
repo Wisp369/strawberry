@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -41,6 +41,7 @@
 #include "albumcoverimageresult.h"
 
 class QNetworkReply;
+class QTimer;
 class CoverProvider;
 class CoverProviders;
 class NetworkAccessManager;
@@ -100,6 +101,7 @@ class AlbumCoverFetcherSearch : public QObject {
 
   QMap<int, CoverProvider*> pending_requests_;
   QHash<QNetworkReply*, CoverProviderSearchResult> pending_image_loads_;
+  QTimer *timer_search_timeout_;
   NetworkTimeouts *image_load_timeout_;
 
   // QMap is sorted by key (score).

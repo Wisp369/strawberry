@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2019-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -24,6 +24,7 @@
 #include <libmtp.h>
 #include <cstdint>
 #include <cstdlib>
+#include <memory>
 
 #include <QThread>
 #include <QMutex>
@@ -33,6 +34,7 @@
 #include <QString>
 #include <QUrl>
 
+#include "includes/scoped_ptr.h"
 #include "includes/shared_ptr.h"
 #include "core/logging.h"
 #include "core/musicstorage.h"
@@ -68,7 +70,8 @@ MtpDevice::MtpDevice(const QUrl &url,
       task_manager_(task_manager),
       loader_(nullptr),
       loader_thread_(nullptr),
-      closing_(false) {
+      closing_(false),
+      db_busy_locked_(false) {
 
   if (!sInitializedLibMTP) {
     LIBMTP_Init();
@@ -81,9 +84,13 @@ MtpDevice::~MtpDevice() {
 
   if (loader_) {
     loader_thread_->exit();
+    loader_thread_->wait();
     loader_->deleteLater();
     loader_ = nullptr;
-    db_busy_.unlock();
+    if (db_busy_locked_) {
+      db_busy_.unlock();
+      db_busy_locked_ = false;
+    }
     loader_thread_->deleteLater();
   }
 
@@ -110,6 +117,7 @@ bool MtpDevice::Init() {
 void MtpDevice::ConnectAsync() {
 
   db_busy_.lock();
+  db_busy_locked_ = true;
   loader_thread_->start();
 
 }
@@ -132,9 +140,13 @@ void MtpDevice::LoadFinished(const bool success, MtpConnection *connection) {
   connection_.reset(connection);
 
   loader_thread_->exit();
+  loader_thread_->wait();
+  loader_thread_->deleteLater();
+  loader_thread_ = nullptr;
   loader_->deleteLater();
   loader_ = nullptr;
   db_busy_.unlock();
+  db_busy_locked_ = false;
   if (closing_) {
     ConnectedDevice::Close();
   }
@@ -153,13 +165,12 @@ bool MtpDevice::StartCopy(QList<Song::FileType> *supported_types) {
   // Ensure only one "organize files" can be active at any one time
   db_busy_.lock();
 
+  // The caller always calls FinishCopy(), also when this fails, which unlocks db_busy_, so don't call it here.
   if (!connection_ || !connection_->is_valid()) return false;
 
   // Did the caller want a list of supported types?
   if (supported_types) {
     if (!GetSupportedFiletypes(supported_types, connection_->device())) {
-      QString error_text;
-      FinishCopy(false, error_text);
       return false;
     }
   }
@@ -171,7 +182,7 @@ bool MtpDevice::StartCopy(QList<Song::FileType> *supported_types) {
 static int ProgressCallback(uint64_t const sent, uint64_t const total, void const *const data) {
 
   const MusicStorage::CopyJob *job = reinterpret_cast<const MusicStorage::CopyJob*>(data);
-  job->progress_(static_cast<float>(sent) / static_cast<float>(total));
+  job->progress_(total > 0 ? static_cast<float>(sent) / static_cast<float>(total) : 0.0F);
 
   return 0;
 
@@ -182,11 +193,17 @@ bool MtpDevice::CopyToStorage(const CopyJob &job, QString &error_text) {
   if (!connection_ || !connection_->is_valid()) return false;
 
   // Convert metadata
-  LIBMTP_track_t track;
-  job.metadata_.ToMTP(&track);
+  // Allocated by libmtp, which initializes the fields not set by ToMTP(), and frees the strings set by it.
+  ScopedPtr<LIBMTP_track_t, decltype(&LIBMTP_destroy_track_t)> track(LIBMTP_new_track_t(), &LIBMTP_destroy_track_t);
+  if (!track) {
+    error_text = tr("Could not allocate the MTP track");
+    qLog(Error) << error_text;
+    return false;
+  }
+  job.metadata_.ToMTP(&*track);
 
   // Send the file
-  int ret = LIBMTP_Send_Track_From_File(connection_->device(), job.source_.toUtf8().constData(), &track, ProgressCallback, &job);
+  int ret = LIBMTP_Send_Track_From_File(connection_->device(), job.source_.toUtf8().constData(), &*track, ProgressCallback, &job);
   if (ret != 0) {
     LIBMTP_error_struct *error = LIBMTP_Get_Errorstack(connection_->device());
     if (error) {
@@ -199,15 +216,18 @@ bool MtpDevice::CopyToStorage(const CopyJob &job, QString &error_text) {
 
   // Add it to our CollectionModel
   Song metadata_on_device(Song::Source::Device);
-  metadata_on_device.InitFromMTP(&track, url_.host());
+  metadata_on_device.InitFromMTP(&*track, url_.host());
   metadata_on_device.set_directory_id(1);
   metadata_on_device.set_artist(metadata_on_device.effective_albumartist());
   metadata_on_device.set_albumartist(""_L1);
   songs_to_add_ << metadata_on_device;
 
-  // Remove the original if requested
-  if (job.remove_original_) {
-    if (!QFile::remove(job.source_)) return false;
+  // Remove the original if requested.
+  // The track is on the device now, so it's added to the collection even when this fails, but the move failed.
+  if (job.remove_original_ && !QFile::remove(job.original())) {
+    error_text = tr("Could not remove original file %1").arg(job.original());
+    qLog(Error) << error_text;
+    return false;
   }
 
   return true;
@@ -216,10 +236,9 @@ bool MtpDevice::CopyToStorage(const CopyJob &job, QString &error_text) {
 
 bool MtpDevice::FinishCopy(const bool success, QString &error_text) {
 
-  if (success) {
-    if (!songs_to_add_.isEmpty()) collection_backend_->AddOrUpdateSongs(songs_to_add_);
-    if (!songs_to_remove_.isEmpty()) collection_backend_->DeleteSongs(songs_to_remove_);
-  }
+  // Update the collection with the tracks which were sent or deleted, also when others failed, since they are on the device or removed from it.
+  if (!songs_to_add_.isEmpty()) collection_backend_->AddOrUpdateSongs(songs_to_add_);
+  if (!songs_to_remove_.isEmpty()) collection_backend_->DeleteSongs(songs_to_remove_);
 
   songs_to_add_.clear();
   songs_to_remove_.clear();
@@ -263,6 +282,13 @@ bool MtpDevice::FinishDelete(const bool success, QString &error_text) { return F
 bool MtpDevice::GetSupportedFiletypes(QList<Song::FileType> *ret) {
 
   QMutexLocker l(&db_busy_);
+
+  // Use the connection the device already holds, many MTP devices only allow one connection at a time.
+  if (connection_ && connection_->is_valid()) {
+    return GetSupportedFiletypes(ret, connection_->device());
+  }
+
+  // There's no connection, for example when loading the device failed, so open one only for this.
   MtpConnection connection(url_);
 
   if (!connection.is_valid()) {

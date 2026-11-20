@@ -1,7 +1,7 @@
 /*
  * Strawberry Music Player
  * Copyright 2013, David Sansome <me@davidsansome.com>
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -27,13 +27,16 @@
 #endif
 
 #include <memory>
+#include <optional>
 #include <algorithm>
+#include <utility>
 #include <sys/stat.h>
 
 #include <taglib/taglib.h>
 #include <taglib/fileref.h>
 #include <taglib/tbytevector.h>
 #include <taglib/tfile.h>
+#include <taglib/tfilestream.h>
 #include <taglib/tlist.h>
 #include <taglib/tstring.h>
 #include <taglib/tstringlist.h>
@@ -50,6 +53,7 @@
 #include <taglib/attachedpictureframe.h>
 #include <taglib/textidentificationframe.h>
 #include <taglib/unsynchronizedlyricsframe.h>
+#include <taglib/synchronizedlyricsframe.h>
 #include <taglib/popularimeterframe.h>
 #include <taglib/uniquefileidentifierframe.h>
 #include <taglib/commentsframe.h>
@@ -93,6 +97,8 @@
 #include <QByteArray>
 #include <QString>
 #include <QStringList>
+#include <QRegularExpression>
+#include <QRegularExpressionMatch>
 #include <QFile>
 #include <QFileInfo>
 #include <QUrl>
@@ -102,6 +108,8 @@
 #include "includes/scoped_ptr.h"
 #include "core/logging.h"
 #include "core/song.h"
+#include "core/filewriteguard.h"
+#include "utilities/lrcutils.h"
 #include "constants/timeconstants.h"
 
 #include "albumcovertagdata.h"
@@ -120,6 +128,7 @@ constexpr char kID3v2_AlbumArtistSort[] = "TSO2";
 constexpr char kID3v2_AlbumSort[] = "TSOA";
 constexpr char kID3v2_ArtistSort[] = "TSOP";
 constexpr char kID3v2_TitleSort[] = "TSOT";
+constexpr char kID3v2_Track[] = "TRCK";
 constexpr char kID3v2_Disc[] = "TPOS";
 constexpr char kID3v2_Composer[] = "TCOM";
 constexpr char kID3v2_ComposerSort[] = "TSOC";
@@ -129,6 +138,7 @@ constexpr char kID3v2_Compilation[] = "TCMP";
 constexpr char kID3v2_OriginalReleaseTime[] = "TDOR";
 constexpr char kID3v2_OriginalReleaseYear[] = "TORY";
 constexpr char kID3v2_UnsychronizedLyrics[] = "USLT";
+constexpr char kID3v2_SynchronizedLyrics[] = "SYLT";
 constexpr char kID3v2_CoverArt[] = "APIC";
 constexpr char kID3v2_FMPS_Playcount[] = "FMPS_Playcount";
 constexpr char kID3v2_FMPS_Rating[] = "FMPS_Rating";
@@ -165,14 +175,17 @@ constexpr char kVorbisComment_Grouping1[] = "GROUPING";
 constexpr char kVorbisComment_Grouping2[] = "CONTENT GROUP";
 constexpr char kVorbisComment_OriginalYear1[] = "ORIGINALDATE";
 constexpr char kVorbisComment_OriginalYear2[] = "ORIGINALYEAR";
+constexpr char kVorbisComment_Track[] = "TRACKNUMBER";
 constexpr char kVorbisComment_Disc[] = "DISCNUMBER";
 constexpr char kVorbisComment_Compilation[] = "COMPILATION";
 constexpr char kVorbisComment_CoverArt[] = "COVERART";
+constexpr char kVorbisComment_CoverArtMime[] = "COVERARTMIME";
 constexpr char kVorbisComment_MetadataBlockPicture[] = "METADATA_BLOCK_PICTURE";
 constexpr char kVorbisComment_FMPS_Playcount[] = "FMPS_PLAYCOUNT";
 constexpr char kVorbisComment_FMPS_Rating[] = "FMPS_RATING";
 constexpr char kVorbisComment_Lyrics[] = "LYRICS";
 constexpr char kVorbisComment_UnsyncedLyrics[] = "UNSYNCEDLYRICS";
+constexpr char kVorbisComment_SyncedLyrics[] = "SYNCEDLYRICS";
 constexpr char kVorbisComment_BPM[] = "BPM";
 constexpr char kVorbisComment_Mood[] = "MOOD";
 constexpr char kVorbisComment_Initial_Key[] = "INITIALKEY";
@@ -194,6 +207,7 @@ constexpr char kMP4_AlbumArtist[] = "aART";
 constexpr char kMP4_Composer[] = "\251wrt";
 constexpr char kMP4_Grouping[] = "\251grp";
 constexpr char kMP4_Lyrics[] = "\251lyr";
+constexpr char kMP4_Track[] = "trkn";
 constexpr char kMP4_Disc[] = "disk";
 constexpr char kMP4_Compilation[] = "cpil";
 constexpr char kMP4_CoverArt[] = "covr";
@@ -218,12 +232,14 @@ constexpr char kAPE_AlbumArtist[] = "ALBUM ARTIST";
 constexpr char kAPE_Composer[] = "COMPOSER";
 constexpr char kAPE_Performer[] = "PERFORMER";
 constexpr char kAPE_Grouping[] = "GROUPING";
+constexpr char kAPE_Track[] = "TRACK";
 constexpr char kAPE_Disc[] = "DISC";
 constexpr char kAPE_Compilation[] = "COMPILATION";
 constexpr char kAPE_CoverArt[] = "COVER ART (FRONT)";
 constexpr char kAPE_FMPS_Playcount[] = "FMPS_PLAYCOUNT";
 constexpr char kAPE_FMPS_Rating[] = "FMPS_RATING";
 constexpr char kAPE_Lyrics[] = "LYRICS";
+constexpr char kAPE_SyncedLyrics[] = "SYNCEDLYRICS";
 constexpr char kAPE_BPM[] = "BPM";
 constexpr char kAPE_AcoustId[] = "ACOUSTID_ID";
 constexpr char kAPE_AcoustId_Fingerprint[] = "ACOUSTID_FINGERPRINT";
@@ -259,13 +275,60 @@ constexpr char kASF_MusicBrainz_DiscId[] = "MusicBrainz/Disc Id";
 constexpr char kASF_MusicBrainz_ReleaseGroupId[] = "MusicBrainz/Release Group Id";
 constexpr char kASF_MusicBrainz_WorkId[] = "MusicBrainz/Work Id";
 
+// Returns the total of a track or disc number with a total, like "12" for "3/12", or an empty string when there's no total.
+QString NumberTotal(const QString &value) {
+
+  const qsizetype separator = value.indexOf(u'/');
+  if (separator == -1) return QString();
+
+  return value.mid(separator + 1).trimmed();
+
+}
+
+// Returns the track or disc number with the total of the previous value, since the total is not stored in the song, so saving the tags doesn't remove it.
+QString NumberWithTotal(const int number, const QString &previous_value) {
+
+  if (number <= 0) return QString();
+
+  const QString total = NumberTotal(previous_value);
+  if (total.isEmpty()) return QString::number(number);
+
+  return QString::number(number) + u'/' + total;
+
+}
+
+// The pictures which are used as the cover, the other pictures, like the back cover, are kept when the cover is changed or removed.
+bool IsCoverPicture(const TagLib::FLAC::Picture::Type type) {
+  return type == TagLib::FLAC::Picture::FrontCover || type == TagLib::FLAC::Picture::Other;
+}
+
+// Returns copies of the pictures which are not the cover, to add them again after all pictures are removed.
+// Single pictures are not removed with XiphComment::removePicture(), its picture list already deletes the picture, so it's deleted twice.
+TagLib::List<TagLib::FLAC::Picture*> CopyOtherPictures(const TagLib::List<TagLib::FLAC::Picture*> &pictures) {
+
+  TagLib::List<TagLib::FLAC::Picture*> other_pictures;
+  for (const TagLib::FLAC::Picture *picture : pictures) {
+    if (!IsCoverPicture(picture->type())) {
+      other_pictures.append(new TagLib::FLAC::Picture(picture->render()));
+    }
+  }
+
+  return other_pictures;
+
+}
+
+bool IsCoverPicture(const TagLib::ID3v2::AttachedPictureFrame::Type type) {
+  return type == TagLib::ID3v2::AttachedPictureFrame::FrontCover || type == TagLib::ID3v2::AttachedPictureFrame::Other;
+}
+
 }  // namespace
 
 class FileRefFactory {
  public:
   FileRefFactory() = default;
   virtual ~FileRefFactory() = default;
-  virtual TagLib::FileRef *GetFileRef(const QString &filename) = 0;
+  virtual TagLib::IOStream *GetReadOnlyStream(const QString &filename) = 0;
+  virtual TagLib::IOStream *GetReadWriteStream(const QString &filename) = 0;
   virtual TagLib::FileRef *GetFileRef(TagLib::IOStream *iostream) = 0;
 
  private:
@@ -275,11 +338,20 @@ class FileRefFactory {
 class TagLibFileRefFactory : public FileRefFactory {
  public:
   TagLibFileRefFactory() = default;
-  TagLib::FileRef *GetFileRef(const QString &filename) override {
+
+  TagLib::IOStream *GetReadOnlyStream(const QString &filename) override {
 #ifdef Q_OS_WIN32
-    return new TagLib::FileRef(filename.toStdWString().c_str());
+    return new TagLib::FileStream(filename.toStdWString().c_str(), true);
 #else
-    return new TagLib::FileRef(QFile::encodeName(filename).constData());
+    return new TagLib::FileStream(QFile::encodeName(filename).constData(), true);
+#endif
+  }
+
+  TagLib::IOStream *GetReadWriteStream(const QString &filename) override {
+#ifdef Q_OS_WIN32
+    return new TagLib::FileStream(filename.toStdWString().c_str(), false);
+#else
+    return new TagLib::FileStream(QFile::encodeName(filename).constData(), false);
 #endif
   }
 
@@ -301,7 +373,8 @@ TagReaderResult TagReaderTagLib::IsMediaFile(const QString &filename) const {
 
   qLog(Debug) << "Checking for valid file" << filename;
 
-  ScopedPtr<TagLib::FileRef> fileref(factory_->GetFileRef(filename));
+  ScopedPtr<TagLib::IOStream> stream(factory_->GetReadOnlyStream(filename));
+  ScopedPtr<TagLib::FileRef> fileref(factory_->GetFileRef(&*stream));
   return fileref &&
          !fileref->isNull() &&
          fileref->file() &&
@@ -340,6 +413,60 @@ Song::FileType TagReaderTagLib::GuessFileType(TagLib::FileRef *fileref) {
 
 }
 
+// Returns the ID3v2 version to save, by default the version of the existing tag, so saving a tag doesn't convert ID3v2.3 tags to ID3v2.4, which older players can't read.
+TagLib::ID3v2::Version TagReaderTagLib::ID3v2VersionToSave(const TagLib::ID3v2::Tag *tag, const TagID3v2Version tag_id3v2_version) {
+
+  switch (tag_id3v2_version) {
+    case TagID3v2Version::V3:
+      return TagLib::ID3v2::v3;
+    case TagID3v2Version::V4:
+      return TagLib::ID3v2::v4;
+    case TagID3v2Version::Default:
+      break;
+  }
+
+  // TagLib can't write ID3v2.2, so those are saved as ID3v2.4.
+  if (tag && tag->header() && tag->header()->majorVersion() == 3) {
+    return TagLib::ID3v2::v3;
+  }
+
+  return TagLib::ID3v2::v4;
+
+}
+
+// Saves the file, with the given ID3v2 version for files with ID3v2 tags.
+bool TagReaderTagLib::SaveFile(TagLib::FileRef *fileref, const TagID3v2Version tag_id3v2_version) {
+
+  if (TagLib::MPEG::File *file_mpeg = dynamic_cast<TagLib::MPEG::File*>(fileref->file())) {
+    return file_mpeg->save(TagLib::MPEG::File::AllTags, TagLib::File::StripOthers, ID3v2VersionToSave(file_mpeg->hasID3v2Tag() ? file_mpeg->ID3v2Tag() : nullptr, tag_id3v2_version));
+  }
+
+  if (TagLib::RIFF::WAV::File *file_wav = dynamic_cast<TagLib::RIFF::WAV::File*>(fileref->file())) {
+    return file_wav->save(TagLib::RIFF::WAV::File::AllTags, TagLib::File::StripOthers, ID3v2VersionToSave(file_wav->hasID3v2Tag() ? file_wav->ID3v2Tag() : nullptr, tag_id3v2_version));
+  }
+
+  if (TagLib::RIFF::AIFF::File *file_aiff = dynamic_cast<TagLib::RIFF::AIFF::File*>(fileref->file())) {
+    return file_aiff->save(ID3v2VersionToSave(file_aiff->hasID3v2Tag() ? file_aiff->tag() : nullptr, tag_id3v2_version));
+  }
+
+#ifdef HAVE_TAGLIB_DSFFILE
+  if (TagLib::DSF::File *file_dsf = dynamic_cast<TagLib::DSF::File*>(fileref->file())) {
+    // The tag of a DSF file is always an ID3v2 tag, a new tag has the header of an ID3v2.4 tag.
+    return file_dsf->save(ID3v2VersionToSave(file_dsf->tag(), tag_id3v2_version));
+  }
+#endif
+
+#ifdef HAVE_TAGLIB_DSDIFFFILE
+  if (TagLib::DSDIFF::File *file_dsdiff = dynamic_cast<TagLib::DSDIFF::File*>(fileref->file())) {
+    return file_dsdiff->save(TagLib::DSDIFF::File::AllTags, TagLib::File::StripOthers, ID3v2VersionToSave(file_dsdiff->hasID3v2Tag() ? file_dsdiff->ID3v2Tag() : nullptr, tag_id3v2_version));
+  }
+#endif
+
+  // TagLib can't save TrueAudio files with ID3v2.3 tags, they are saved with ID3v2.4.
+  return fileref->save();
+
+}
+
 TagReaderResult TagReaderTagLib::Read(SharedPtr<TagLib::FileRef> fileref, Song *song) const {
 
   song->set_filetype(GuessFileType(&*fileref));
@@ -364,7 +491,6 @@ TagReaderResult TagReaderTagLib::Read(SharedPtr<TagLib::FileRef> fileref, Song *
 
   QString disc;
   QString compilation;
-  QString lyrics;
 
   // Handle all the files which have VorbisComments (Ogg, OPUS, ...) in the same way;
   // apart, so we keep specific behavior for some formats by adding another "else if" block below.
@@ -493,7 +619,6 @@ TagReaderResult TagReaderTagLib::Read(SharedPtr<TagLib::FileRef> fileref, Song *
     song->set_compilation(compilation.toInt() == 1);
   }
 
-  if (!lyrics.isEmpty()) song->set_lyrics(lyrics);
 
   // Set integer fields to -1 if they're not valid
 
@@ -542,7 +667,8 @@ TagReaderResult TagReaderTagLib::ReadFile(const QString &filename, Song *song) c
   song->set_lastseen(QDateTime::currentSecsSinceEpoch());
   song->set_init_from_file(true);
 
-  SharedPtr<TagLib::FileRef> fileref(factory_->GetFileRef(filename));
+  ScopedPtr<TagLib::IOStream> stream(factory_->GetReadOnlyStream(filename));
+  SharedPtr<TagLib::FileRef> fileref(factory_->GetFileRef(&*stream));
   if (!fileref || fileref->isNull()) {
     qLog(Error) << "TagLib could not open file" << filename;
     return TagReaderResult::ErrorCode::FileOpenError;
@@ -612,7 +738,7 @@ void TagReaderTagLib::ParseID3v2Tags(TagLib::ID3v2::Tag *tag, QString *disc, QSt
   TagLib::ID3v2::FrameListMap map = tag->frameListMap();
 
   if (tag->header()) {
-    song->set_id3v2_version(tag->header()->majorVersion());
+    song->set_id3v2_version(static_cast<int>(tag->header()->majorVersion()));
   }
 
   if (map.contains(kID3v2_Disc)) *disc = TagLibStringToQString(map[kID3v2_Disc].front()->toString()).trimmed();
@@ -645,10 +771,28 @@ void TagReaderTagLib::ParseID3v2Tags(TagLib::ID3v2::Tag *tag, QString *disc, QSt
   }
 
   if (map.contains(kID3v2_UnsychronizedLyrics)) {
-    song->set_lyrics(map[kID3v2_UnsychronizedLyrics].front()->toString());
+    SetLyricsFromTag(song, TagLibStringToQString(map[kID3v2_UnsychronizedLyrics].front()->toString()));
   }
 
-  if (map.contains(kID3v2_CoverArt) && song->url().isLocalFile()) song->set_art_embedded(true);
+  if (map.contains(kID3v2_SynchronizedLyrics)) {
+    for (TagLib::ID3v2::Frame *frame : std::as_const(map[kID3v2_SynchronizedLyrics])) {
+      const TagLib::ID3v2::SynchronizedLyricsFrame *frame_sylt = dynamic_cast<const TagLib::ID3v2::SynchronizedLyricsFrame*>(frame);
+      if (IsSupportedSyncLyricsFrame(frame_sylt)) {
+        SetSyncedLyricsFromTag(song, SynchedTextToLRC(frame_sylt->synchedText()));
+        break;
+      }
+    }
+  }
+
+  if (map.contains(kID3v2_CoverArt) && song->url().isLocalFile()) {
+    for (TagLib::ID3v2::Frame *frame : std::as_const(map[kID3v2_CoverArt])) {
+      const TagLib::ID3v2::AttachedPictureFrame *picture = dynamic_cast<const TagLib::ID3v2::AttachedPictureFrame*>(frame);
+      if (picture && IsCoverPicture(picture->type()) && !picture->picture().isEmpty()) {
+        song->set_art_embedded(true);
+        break;
+      }
+    }
+  }
 
   if (map.contains(kID3v2_BPM)) song->set_bpm(TagLibStringToQString(map[kID3v2_BPM].front()->toString()).trimmed().toFloat());
   if (map.contains(kID3v2_Mood)) song->set_mood(map[kID3v2_Mood].front()->toString());
@@ -774,8 +918,37 @@ void TagReaderTagLib::ParseVorbisComments(const TagLib::Ogg::FieldListMap &map, 
   }
   if (map.contains(kVorbisComment_FMPS_Rating) && song->rating() <= 0) song->set_rating(TagLibStringToQString(map[kVorbisComment_FMPS_Rating].front()).trimmed().toFloat());
 
-  if (map.contains(kVorbisComment_Lyrics)) song->set_lyrics(map[kVorbisComment_Lyrics].front());
-  else if (map.contains(kVorbisComment_UnsyncedLyrics)) song->set_lyrics(map[kVorbisComment_UnsyncedLyrics].front());
+  // When reading into an existing song, lyrics read from the tags before are cleared, since LYRICS can have changed between plain and synchronized lyrics, or the fields can have been removed.
+  if (song->lyrics_storage_type() == Song::StorageType::Tag) {
+    song->set_lyrics(QString());
+    song->set_lyrics_storage_type(Song::StorageType::None);
+  }
+  if (song->synced_lyrics_storage_type() == Song::StorageType::Tag) {
+    song->set_synced_lyrics(QString());
+    song->set_synced_lyrics_storage_type(Song::StorageType::None);
+  }
+
+  // LYRICS can contain either synchronized or plain lyrics, synchronized lyrics in it take precedence over SYNCEDLYRICS and UNSYNCEDLYRICS takes precedence over plain lyrics in it.
+  // SYNCEDLYRICS which is not valid LRC is read as plain lyrics, with the lowest precedence, since it can't be saved back as synchronized lyrics.
+  if (map.contains(kVorbisComment_SyncedLyrics)) {
+    const QString synced_lyrics = TagLibStringToQString(map[kVorbisComment_SyncedLyrics].front());
+    if (IsSyncedLyrics(synced_lyrics)) {
+      SetSyncedLyricsFromTag(song, synced_lyrics);
+    }
+    else {
+      SetLyricsFromTag(song, synced_lyrics);
+    }
+  }
+  if (map.contains(kVorbisComment_Lyrics)) {
+    const QString lyrics = TagLibStringToQString(map[kVorbisComment_Lyrics].front());
+    if (IsSyncedLyrics(lyrics)) {
+      SetSyncedLyricsFromTag(song, lyrics);
+    }
+    else {
+      SetLyricsFromTag(song, lyrics);
+    }
+  }
+  if (map.contains(kVorbisComment_UnsyncedLyrics)) SetLyricsFromTag(song, TagLibStringToQString(map[kVorbisComment_UnsyncedLyrics].front()));
 
   if (map.contains(kVorbisComment_BPM)) song->set_bpm(TagLibStringToQString(map[kVorbisComment_BPM].front()).toFloat());
   if (map.contains(kVorbisComment_Mood)) song->set_mood(map[kVorbisComment_Mood].front());
@@ -831,7 +1004,11 @@ void TagReaderTagLib::ParseAPETags(const TagLib::APE::ItemListMap &map, QString 
   }
 
   if (map.contains(kAPE_Lyrics)) {
-    song->set_lyrics(map[kAPE_Lyrics].toString());
+    SetLyricsFromTag(song, TagLibStringToQString(map[kAPE_Lyrics].toString()));
+  }
+
+  if (map.contains(kAPE_SyncedLyrics)) {
+    SetSyncedLyricsFromTag(song, TagLibStringToQString(map[kAPE_SyncedLyrics].toString()));
   }
 
   if (map.contains(kAPE_FMPS_Playcount)) {
@@ -896,7 +1073,7 @@ void TagReaderTagLib::ParseMP4Tags(TagLib::MP4::Tag *tag, QString *disc, QString
     song->set_grouping(tag->item(kMP4_Grouping).toStringList().toString(" "));
   }
   if (tag->item(kMP4_Lyrics).isValid()) {
-    song->set_lyrics(tag->item(kMP4_Lyrics).toStringList().toString(" "));
+    SetLyricsFromTag(song, TagLibStringToQString(tag->item(kMP4_Lyrics).toStringList().toString(" ")));
   }
 
   if (tag->item(kMP4_OriginalYear).isValid()) {
@@ -929,13 +1106,11 @@ void TagReaderTagLib::ParseMP4Tags(TagLib::MP4::Tag *tag, QString *disc, QString
 
   song->set_comment(tag->comment());
 
+  // The BPM is an integer item, TagLib always reads it as an integer, so the string list is empty.
   if (tag->item(kMP4_BPM).isValid()) {
-    const TagLib::MP4::Item item = tag->item(kMP4_BPM);
-    if (item.isValid()) {
-      const float bpm = TagLibStringToQString(item.toStringList().toString('\n')).toFloat();
-      if (bpm > 0) {
-        song->set_bpm(bpm);
-      }
+    const int bpm = tag->item(kMP4_BPM).toInt();
+    if (bpm > 0) {
+      song->set_bpm(static_cast<float>(bpm));
     }
   }
 
@@ -981,7 +1156,6 @@ void TagReaderTagLib::ParseMP4Tags(TagLib::MP4::Tag *tag, QString *disc, QString
 
 void TagReaderTagLib::ParseASFTags(TagLib::ASF::Tag *tag, QString *disc, QString *compilation, Song *song) const {
 
-  Q_UNUSED(disc);
   Q_UNUSED(compilation);
 
   const TagLib::ASF::AttributeListMap &attributes_map = tag->attributeListMap();
@@ -989,7 +1163,11 @@ void TagReaderTagLib::ParseASFTags(TagLib::ASF::Tag *tag, QString *disc, QString
 
   ParseASFAttribute(attributes_map, kASF_AlbumArtist, song->mutable_albumartist());
   ParseASFAttribute(attributes_map, kASF_Composer, song->mutable_composer());
-  ParseASFAttribute(attributes_map, kASF_Lyrics, song->mutable_lyrics());
+  QString asf_lyrics;
+  ParseASFAttribute(attributes_map, kASF_Lyrics, &asf_lyrics);
+  if (!asf_lyrics.isEmpty()) {
+    SetLyricsFromTag(song, asf_lyrics);
+  }
   ParseASFAttribute(attributes_map, kASF_AcoustId, song->mutable_acoustid_id());
   ParseASFAttribute(attributes_map, kASF_AcoustId_Fingerprint, song->mutable_acoustid_fingerprint());
   ParseASFAttribute(attributes_map, kASF_MusicBrainz_AlbumArtistId, song->mutable_musicbrainz_album_artist_id());
@@ -1003,10 +1181,18 @@ void TagReaderTagLib::ParseASFTags(TagLib::ASF::Tag *tag, QString *disc, QString
   ParseASFAttribute(attributes_map, kASF_MusicBrainz_ReleaseGroupId, song->mutable_musicbrainz_release_group_id());
   ParseASFAttribute(attributes_map, kASF_MusicBrainz_WorkId, song->mutable_musicbrainz_work_id());
 
+  // The disc can include the number of discs, like "1/2", which is handled with the disc of the other tag types, so only set the text here.
+  // It's normally text, but some taggers write it as a number.
   if (attributes_map.contains(kASF_Disc)) {
     const TagLib::ASF::AttributeList &attributes = attributes_map[kASF_Disc];
     if (!attributes.isEmpty()) {
-      song->set_disc(TagLibStringToQString(attributes.front().toString()).toInt());
+      const TagLib::ASF::Attribute &attribute = attributes.front();
+      if (attribute.type() == TagLib::ASF::Attribute::UnicodeType) {
+        *disc = TagLibStringToQString(attribute.toString()).trimmed();
+      }
+      else if (attribute.type() == TagLib::ASF::Attribute::DWordType) {
+        *disc = QString::number(attribute.toUInt());
+      }
     }
   }
 
@@ -1026,7 +1212,11 @@ void TagReaderTagLib::ParseASFTags(TagLib::ASF::Tag *tag, QString *disc, QString
   if (attributes_map.contains(kASF_FMPS_Playcount)) {
     const TagLib::ASF::AttributeList &attributes = attributes_map[kASF_FMPS_Playcount];
     if (!attributes.isEmpty()) {
-      int playcount = TagLibStringToQString(attributes.front().toString()).toInt();
+      // Older versions added a new value on every save instead of replacing it, and TagLib does not keep the order of the values, so use the highest play count, which is the most recent.
+      int playcount = 0;
+      for (const TagLib::ASF::Attribute &attribute : attributes) {
+        playcount = std::max(playcount, TagLibStringToQString(attribute.toString()).toInt());
+      }
       if (song->playcount() <= 0 && playcount > 0) {
         song->set_playcount(static_cast<uint>(playcount));
       }
@@ -1036,6 +1226,8 @@ void TagReaderTagLib::ParseASFTags(TagLib::ASF::Tag *tag, QString *disc, QString
   if (attributes_map.contains(kASF_FMPS_Rating)) {
     const TagLib::ASF::AttributeList &attributes = attributes_map[kASF_FMPS_Rating];
     if (!attributes.isEmpty()) {
+      // Older versions added a new value on every save instead of replacing it, and TagLib does not keep the order of the values, so which one is the most recent is not known.
+      // Saving the rating again replaces all of them.
       float rating = TagLibStringToQString(attributes.front().toString()).toFloat();
       if (song->rating() <= 0 && rating > 0) {
         song->set_rating(rating);
@@ -1090,23 +1282,42 @@ TagReaderResult TagReaderTagLib::WriteFile(const QString &filename, const Song &
 
   AlbumCoverTagData cover;
   if (save_cover) {
-    cover = LoadAlbumCoverTagData(filename, save_tag_cover_data);
+    const TagReaderResult cover_result = LoadAlbumCoverTagData(filename, save_tag_cover_data, cover);
+    if (!cover_result.success()) {
+      return cover_result;
+    }
   }
 
-  ScopedPtr<TagLib::FileRef> fileref(factory_->GetFileRef(filename));
-  if (!fileref || fileref->isNull()) {
-    qLog(Error) << "TagLib could not open file" << filename;
+  FileWriteGuard write_guard(filename);
+  if (!write_guard.Init()) {
     return TagReaderResult::ErrorCode::FileOpenError;
   }
 
+  ScopedPtr<TagLib::IOStream> stream(factory_->GetReadWriteStream(write_guard.working_filename()));
+  ScopedPtr<TagLib::FileRef> fileref(factory_->GetFileRef(&*stream));
+  if (!fileref || fileref->isNull()) {
+    qLog(Error) << "TagLib could not open file" << write_guard.working_filename();
+    return TagReaderResult::ErrorCode::FileOpenError;
+  }
+
+  // The track number with the total, which Tag::setTrack() removes, the total is written again with the track number for the tags which have it.
+  QString previous_track;
   if (save_tags) {
-    fileref->tag()->setTitle(song.title().isEmpty() ? TagLib::String() : QStringToTagLibString(song.title()));
-    fileref->tag()->setArtist(song.artist().isEmpty() ? TagLib::String() : QStringToTagLibString(song.artist()));
-    fileref->tag()->setAlbum(song.album().isEmpty() ? TagLib::String() : QStringToTagLibString(song.album()));
-    fileref->tag()->setGenre(song.genre().isEmpty() ? TagLib::String() : QStringToTagLibString(song.genre()));
-    fileref->tag()->setComment(song.comment().isEmpty() ? TagLib::String() : QStringToTagLibString(song.comment()));
-    fileref->tag()->setYear(song.year() <= 0 ? 0 : static_cast<uint>(song.year()));
-    fileref->tag()->setTrack(song.track() <= 0 ? 0 : static_cast<uint>(song.track()));
+    // FileRef::tag() can return nullptr for files that open but have no tag container.
+    if (TagLib::Tag *tag = fileref->tag()) {
+      // The properties of the file, not of the tag, which with TagLib 1 is not format aware for the tag of FileRef and only has the track number without the total.
+      const TagLib::PropertyMap properties = fileref->file()->properties();
+      if (properties.contains("TRACKNUMBER") && !properties["TRACKNUMBER"].isEmpty()) {
+        previous_track = TagLibStringToQString(properties["TRACKNUMBER"].front());
+      }
+      tag->setTitle(song.title().isEmpty() ? TagLib::String() : QStringToTagLibString(song.title()));
+      tag->setArtist(song.artist().isEmpty() ? TagLib::String() : QStringToTagLibString(song.artist()));
+      tag->setAlbum(song.album().isEmpty() ? TagLib::String() : QStringToTagLibString(song.album()));
+      tag->setGenre(song.genre().isEmpty() ? TagLib::String() : QStringToTagLibString(song.genre()));
+      tag->setComment(song.comment().isEmpty() ? TagLib::String() : QStringToTagLibString(song.comment()));
+      tag->setYear(song.year() <= 0 ? 0 : static_cast<uint>(song.year()));
+      tag->setTrack(song.track() <= 0 ? 0 : static_cast<uint>(song.track()));
+    }
   }
 
   bool is_flac = false;
@@ -1114,8 +1325,8 @@ TagReaderResult TagReaderTagLib::WriteFile(const QString &filename, const Song &
     is_flac = true;
     TagLib::Ogg::XiphComment *vorbis_comment = file_flac->xiphComment(true);
     if (vorbis_comment) {
-      if (save_tags) {
-        SetVorbisComments(vorbis_comment, song);
+      if (save_tags && !SetVorbisComments(vorbis_comment, song, previous_track)) {
+        return TagReaderResult(TagReaderResult::ErrorCode::CustomError, QObject::tr("Synchronized lyrics are not valid LRC"));
       }
       if (save_playcount) {
         SetPlaycount(vorbis_comment, song.playcount());
@@ -1133,7 +1344,7 @@ TagReaderResult TagReaderTagLib::WriteFile(const QString &filename, const Song &
     TagLib::APE::Tag *tag = file_wavpack->APETag(true);
     if (tag) {
       if (save_tags) {
-        SetAPETag(tag, song);
+        SetAPETag(tag, song, previous_track);
       }
       if (save_playcount) {
         SetPlaycount(tag, song.playcount());
@@ -1148,7 +1359,7 @@ TagReaderResult TagReaderTagLib::WriteFile(const QString &filename, const Song &
     TagLib::APE::Tag *tag = file_ape->APETag(true);
     if (tag) {
       if (save_tags) {
-        SetAPETag(tag, song);
+        SetAPETag(tag, song, previous_track);
       }
       if (save_playcount) {
         SetPlaycount(tag, song.playcount());
@@ -1163,7 +1374,7 @@ TagReaderResult TagReaderTagLib::WriteFile(const QString &filename, const Song &
     TagLib::APE::Tag *tag = file_mpc->APETag(true);
     if (tag) {
       if (save_tags) {
-        SetAPETag(tag, song);
+        SetAPETag(tag, song, previous_track);
       }
       if (save_playcount) {
         SetPlaycount(tag, song.playcount());
@@ -1177,8 +1388,8 @@ TagReaderResult TagReaderTagLib::WriteFile(const QString &filename, const Song &
   else if (TagLib::MPEG::File *file_mpeg = dynamic_cast<TagLib::MPEG::File*>(fileref->file())) {
     TagLib::ID3v2::Tag *tag = file_mpeg->ID3v2Tag(true);
     if (tag) {
-      if (save_tags) {
-        SetID3v2Tag(tag, song);
+      if (save_tags && !SetID3v2Tag(tag, song, previous_track)) {
+        return TagReaderResult(TagReaderResult::ErrorCode::CustomError, QObject::tr("Synchronized lyrics are not valid LRC"));
       }
       if (save_playcount) {
         SetPlaycount(tag, song.playcount());
@@ -1196,10 +1407,16 @@ TagReaderResult TagReaderTagLib::WriteFile(const QString &filename, const Song &
     TagLib::MP4::Tag *tag = file_mp4->tag();
     if (tag) {
       if (save_tags) {
-        tag->setItem(kMP4_Disc, TagLib::MP4::Item(song.disc() <= 0 - 1 ? 0 : song.disc(), 0));
+        if (song.track() > 0) {
+          tag->setItem(kMP4_Track, TagLib::MP4::Item(song.track(), NumberTotal(previous_track).toInt()));
+        }
+        tag->setItem(kMP4_Disc, TagLib::MP4::Item(song.disc() <= 0 ? 0 : song.disc(), song.disc() <= 0 || !tag->item(kMP4_Disc).isValid() ? 0 : tag->item(kMP4_Disc).toIntPair().second));
         tag->setItem(kMP4_Composer, TagLib::StringList(QStringToTagLibString(song.composer())));
         tag->setItem(kMP4_Grouping, TagLib::StringList(QStringToTagLibString(song.grouping())));
-        tag->setItem(kMP4_Lyrics, TagLib::StringList(QStringToTagLibString(song.lyrics())));
+        // Lyrics stored elsewhere are not written to the tags.
+        if (WriteLyricsToTags(song.lyrics_storage_type())) {
+          SetLyrics(tag, song.lyrics());
+        }
         tag->setItem(kMP4_AlbumArtist, TagLib::StringList(QStringToTagLibString(song.albumartist())));
         tag->setItem(kMP4_Compilation, TagLib::MP4::Item(song.compilation()));
         if (!song.musicbrainz_recording_id().isEmpty()) {
@@ -1221,8 +1438,8 @@ TagReaderResult TagReaderTagLib::WriteFile(const QString &filename, const Song &
   else if (TagLib::RIFF::WAV::File *file_wav = dynamic_cast<TagLib::RIFF::WAV::File*>(fileref->file())) {
     TagLib::ID3v2::Tag *tag = file_wav->ID3v2Tag();
     if (tag) {
-      if (save_tags) {
-        SetID3v2Tag(tag, song);
+      if (save_tags && !SetID3v2Tag(tag, song, previous_track)) {
+        return TagReaderResult(TagReaderResult::ErrorCode::CustomError, QObject::tr("Synchronized lyrics are not valid LRC"));
       }
       if (save_playcount) {
         SetPlaycount(tag, song.playcount());
@@ -1239,8 +1456,8 @@ TagReaderResult TagReaderTagLib::WriteFile(const QString &filename, const Song &
   else if (TagLib::RIFF::AIFF::File *file_aiff = dynamic_cast<TagLib::RIFF::AIFF::File*>(fileref->file())) {
     TagLib::ID3v2::Tag *tag = file_aiff->tag();
     if (tag) {
-      if (save_tags) {
-        SetID3v2Tag(tag, song);
+      if (save_tags && !SetID3v2Tag(tag, song, previous_track)) {
+        return TagReaderResult(TagReaderResult::ErrorCode::CustomError, QObject::tr("Synchronized lyrics are not valid LRC"));
       }
       if (save_playcount) {
         SetPlaycount(tag, song.playcount());
@@ -1257,7 +1474,15 @@ TagReaderResult TagReaderTagLib::WriteFile(const QString &filename, const Song &
   else if (TagLib::ASF::File *file_asf = dynamic_cast<TagLib::ASF::File*>(fileref->file())) {
     TagLib::ASF::Tag *tag = file_asf->tag();
     if (tag) {
-      SetASFTag(tag, song);
+      if (save_tags) {
+        SetASFTag(tag, song);
+      }
+      if (save_playcount) {
+        SetPlaycount(tag, song.playcount());
+      }
+      if (save_rating) {
+        SetRating(tag, song.rating());
+      }
     }
   }
 
@@ -1266,8 +1491,8 @@ TagReaderResult TagReaderTagLib::WriteFile(const QString &filename, const Song &
   if (!is_flac) {
     if (TagLib::Ogg::XiphComment *vorbis_comment = dynamic_cast<TagLib::Ogg::XiphComment*>(fileref->file()->tag())) {
       if (vorbis_comment) {
-        if (save_tags) {
-          SetVorbisComments(vorbis_comment, song);
+        if (save_tags && !SetVorbisComments(vorbis_comment, song, previous_track)) {
+          return TagReaderResult(TagReaderResult::ErrorCode::CustomError, QObject::tr("Synchronized lyrics are not valid LRC"));
         }
         if (save_playcount) {
           SetPlaycount(vorbis_comment, song.playcount());
@@ -1282,48 +1507,25 @@ TagReaderResult TagReaderTagLib::WriteFile(const QString &filename, const Song &
     }
   }
 
-  // Determine ID3v2 version to use and convert to TagLib type
-  TagLib::ID3v2::Version taglib_id3v2_version = TagLib::ID3v2::v4;
-  if (tag_id3v2_version == TagID3v2Version::V3) {
-    taglib_id3v2_version = TagLib::ID3v2::v3;
-  }
-  else if (tag_id3v2_version == TagID3v2Version::V4) {
-    taglib_id3v2_version = TagLib::ID3v2::v4;
-  }
+  const bool success = SaveFile(&*fileref, tag_id3v2_version);
 
-  bool success = false;
-
-  // For MPEG files, use save with ID3v2 version parameter
-  if (TagLib::MPEG::File *file_mpeg = dynamic_cast<TagLib::MPEG::File*>(fileref->file())) {
-    success = file_mpeg->save(TagLib::MPEG::File::AllTags, TagLib::File::StripOthers, taglib_id3v2_version);
+  // Tear down the TagLib stream first so all writes are flushed and the temporary file is closed before it is copied back.
+  fileref.reset();
+  stream.reset();
+  if (success && !write_guard.Commit()) {
+    qLog(Error) << "Failed to write edited file back to" << filename;
+    return TagReaderResult::ErrorCode::FileSaveError;
   }
-  // For WAV files with ID3v2 tags
-  else if (TagLib::RIFF::WAV::File *file_wav = dynamic_cast<TagLib::RIFF::WAV::File*>(fileref->file())) {
-    success = file_wav->save(TagLib::RIFF::WAV::File::AllTags, TagLib::File::StripOthers, taglib_id3v2_version);
-  }
-  // For AIFF files with ID3v2 tags
-  else if (TagLib::RIFF::AIFF::File *file_aiff = dynamic_cast<TagLib::RIFF::AIFF::File*>(fileref->file())) {
-    success = file_aiff->save(taglib_id3v2_version);
-  }
-  // For all other file types, use default save
-  else {
-    success = fileref->save();
-  }
-
-#ifdef Q_OS_LINUX
-  if (success) {
-    // Linux: inotify doesn't seem to notice the change to the file unless we change the timestamps as well. (this is what touch does)
-    utimensat(0, QFile::encodeName(filename).constData(), nullptr, 0);
-  }
-#endif  // Q_OS_LINUX
 
   return success ? TagReaderResult(TagReaderResult::ErrorCode::Success) : TagReaderResult(TagReaderResult::ErrorCode::FileSaveError);
 
 }
 
-void TagReaderTagLib::SetID3v2Tag(TagLib::ID3v2::Tag *tag, const Song &song) const {
+bool TagReaderTagLib::SetID3v2Tag(TagLib::ID3v2::Tag *tag, const Song &song, const QString &previous_track) const {
 
-  SetTextFrame(kID3v2_Disc, song.disc() <= 0 ? QString() : QString::number(song.disc()), tag);
+  SetTextFrame(kID3v2_Track, NumberWithTotal(song.track(), previous_track), tag);
+  const TagLib::ID3v2::FrameList disc_frames = tag->frameList(kID3v2_Disc);
+  SetTextFrame(kID3v2_Disc, NumberWithTotal(song.disc(), disc_frames.isEmpty() ? QString() : TagLibStringToQString(disc_frames.front()->toString())), tag);
   SetTextFrame(kID3v2_Composer, song.composer().isEmpty() ? QString() : song.composer(), tag);
   SetTextFrame(kID3v2_ComposerSort, song.composersort().isEmpty() ? QString() : song.composersort(), tag);
   SetTextFrame(kID3v2_Grouping, song.grouping().isEmpty() ? QString() : song.grouping(), tag);
@@ -1335,10 +1537,18 @@ void TagReaderTagLib::SetID3v2Tag(TagLib::ID3v2::Tag *tag, const Song &song) con
   SetTextFrame(kID3v2_ArtistSort, song.artistsort().isEmpty() ? QString() : song.artistsort(), tag);
   SetTextFrame(kID3v2_TitleSort, song.titlesort().isEmpty() ? QString() : song.titlesort(), tag);
   SetTextFrame(kID3v2_Compilation, song.compilation() ? QString::number(1) : QString(), tag);
-  SetUnsyncLyricsFrame(song.lyrics().isEmpty() ? QString() : song.lyrics(), tag);
+  // Lyrics stored elsewhere, in the database only or in an LRC file next to the media file, are not written to the tags.
+  if (WriteLyricsToTags(song.lyrics_storage_type())) {
+    SetUnsyncLyricsFrame(song.lyrics().isEmpty() ? QString() : song.lyrics(), tag);
+  }
+  if (WriteLyricsToTags(song.synced_lyrics_storage_type()) && !SetSyncLyricsFrame(song.synced_lyrics(), tag)) {
+    return false;
+  }
   if (!song.musicbrainz_recording_id().isEmpty()) {
     SetUserTextFrame(QLatin1String(kID3v2_MusicBrainz_RecordingId), song.musicbrainz_recording_id(), tag);
   }
+
+  return true;
 
 }
 
@@ -1421,14 +1631,161 @@ void TagReaderTagLib::SetUnsyncLyricsFrame(const QString &value, TagLib::ID3v2::
 
 }
 
-void TagReaderTagLib::SetVorbisComments(TagLib::Ogg::XiphComment *vorbis_comment, const Song &song) const {
+bool TagReaderTagLib::SetSyncLyricsFrame(const QString &value, TagLib::ID3v2::Tag *tag) const {
+
+  // Parse before touching the tag, so invalid LRC fails the write and leaves the existing frame alone.
+  const std::optional<TagLib::ID3v2::SynchronizedLyricsFrame::SynchedTextList> synched_text = LRCToSynchedText(value);
+  if (!synched_text.has_value()) {
+    qLog(Error) << "Synchronized lyrics are not valid LRC, not saving tags";
+    return false;
+  }
+
+  // Leave frames with MPEG frame timestamps or content types other than lyrics and unspecified ("Other") alone, since we are not able to represent them as LRC.
+  QList<TagLib::ID3v2::SynchronizedLyricsFrame*> supported_frames;
+  const TagLib::ID3v2::FrameList frames = tag->frameList(kID3v2_SynchronizedLyrics);
+  for (TagLib::ID3v2::Frame *f : frames) {
+    TagLib::ID3v2::SynchronizedLyricsFrame *frame_sylt = dynamic_cast<TagLib::ID3v2::SynchronizedLyricsFrame*>(f);
+    if (IsSupportedSyncLyricsFrame(frame_sylt)) {
+      supported_frames << frame_sylt;
+    }
+  }
+
+  // An empty list is only returned for empty input, which means the lyrics were explicitly cleared.
+  // Remove all supported frames, otherwise the next one would be read back as the synchronized lyrics.
+  if (synched_text->isEmpty()) {
+    for (TagLib::ID3v2::SynchronizedLyricsFrame *frame_sylt : std::as_const(supported_frames)) {
+      tag->removeFrame(frame_sylt);
+    }
+    return true;
+  }
+
+  // Only update the first supported frame, which is the one read back, and leave frames for other languages or descriptions alone.
+  TagLib::ID3v2::SynchronizedLyricsFrame *frame = supported_frames.isEmpty() ? nullptr : supported_frames.first();
+
+  if (!frame) {
+    frame = new TagLib::ID3v2::SynchronizedLyricsFrame(TagLib::String::UTF8);
+    frame->setDescription("Strawberry editor");
+    frame->setType(TagLib::ID3v2::SynchronizedLyricsFrame::Lyrics);
+    frame->setTimestampFormat(TagLib::ID3v2::SynchronizedLyricsFrame::AbsoluteMilliseconds);
+    // Add frame takes ownership and clears the memory
+    tag->addFrame(frame);
+  }
+
+  frame->setSynchedText(*synched_text);
+
+  return true;
+
+}
+
+bool TagReaderTagLib::WriteLyricsToTags(const Song::StorageType storage_type) {
+
+  // Lyrics stored in the database only or in an LRC file are left alone.
+  // Lyrics not stored anywhere are written too, so the tags have no lyrics either, the same as when the song was read.
+  return storage_type == Song::StorageType::Tag || storage_type == Song::StorageType::None;
+
+}
+
+void TagReaderTagLib::SetLyricsFromTag(Song *song, const QString &lyrics) {
+
+  // When reading into an existing song, for example when reloading a playlist item, lyrics stored in the database take precedence over lyrics left in the tags.
+  if (song->lyrics_storage_type() == Song::StorageType::Database) return;
+
+  song->set_lyrics(lyrics);
+  if (!lyrics.isEmpty()) {
+    song->set_lyrics_storage_type(Song::StorageType::Tag);
+  }
+
+}
+
+void TagReaderTagLib::SetSyncedLyricsFromTag(Song *song, const QString &synced_lyrics) {
+
+  // When reading into an existing song, synchronized lyrics stored in the database or an LRC file take precedence over synchronized lyrics left in the tags.
+  if (song->synced_lyrics_storage_type() == Song::StorageType::Database || song->synced_lyrics_storage_type() == Song::StorageType::File) return;
+
+  song->set_synced_lyrics(synced_lyrics);
+  if (!synced_lyrics.isEmpty()) {
+    song->set_synced_lyrics_storage_type(Song::StorageType::Tag);
+  }
+
+}
+
+bool TagReaderTagLib::IsSyncedLyrics(const QString &lyrics) {
+
+  const std::optional<Utilities::LRCLines> lrc_lines = Utilities::ParseLRC(lyrics);
+  return lrc_lines.has_value() && !lrc_lines->isEmpty();
+
+}
+
+bool TagReaderTagLib::HasPlainLyrics(const TagLib::Ogg::XiphComment *vorbis_comment, const char *field) {
+
+  const TagLib::Ogg::FieldListMap &map = vorbis_comment->fieldListMap();
+  const TagLib::Ogg::FieldListMap::ConstIterator it = map.find(field);
+  return it != map.end() && !it->second.isEmpty() && !IsSyncedLyrics(TagLibStringToQString(it->second.front()));
+
+}
+
+bool TagReaderTagLib::IsSupportedSyncLyricsFrame(const TagLib::ID3v2::SynchronizedLyricsFrame *frame) {
+
+  return frame && frame->timestampFormat() == TagLib::ID3v2::SynchronizedLyricsFrame::AbsoluteMilliseconds && (frame->type() == TagLib::ID3v2::SynchronizedLyricsFrame::Lyrics || frame->type() == TagLib::ID3v2::SynchronizedLyricsFrame::Other);
+
+}
+
+QString TagReaderTagLib::SynchedTextToLRC(const TagLib::ID3v2::SynchronizedLyricsFrame::SynchedTextList &synched_text) {
+
+  static const QRegularExpression regex_line_break(u"\\r\\n|\\r|\\n"_s);
+
+  QStringList lines;
+  lines.reserve(static_cast<qsizetype>(synched_text.size()));
+  for (const TagLib::ID3v2::SynchronizedLyricsFrame::SynchedText &line : synched_text) {
+    QString text = TagLibStringToQString(line.text);
+    // Some taggers prefix each line with a line break, strip those since LRC is line based.
+    while (text.startsWith(u'\n') || text.startsWith(u'\r')) text.remove(0, 1);
+    while (text.endsWith(u'\n') || text.endsWith(u'\r')) text.chop(1);
+    const uint minutes = line.time / 60000U;
+    const uint seconds = (line.time / 1000U) % 60U;
+    const uint milliseconds = line.time % 1000U;
+    // Use the common hundredths format unless that would lose precision.
+    const QString fraction = milliseconds % 10U == 0 ? u"%1"_s.arg(milliseconds / 10U, 2, 10, QLatin1Char('0')) : u"%1"_s.arg(milliseconds, 3, 10, QLatin1Char('0'));
+    const QString timestamp = u"[%1:%2.%3]"_s.arg(minutes, 2, 10, QLatin1Char('0')).arg(seconds, 2, 10, QLatin1Char('0')).arg(fraction);
+    // Line breaks inside an entry would produce LRC lines without a timestamp, so give each of them the timestamp of the entry.
+    const QStringList text_lines = text.split(regex_line_break);
+    for (const QString &text_line : text_lines) {
+      lines << timestamp + text_line;
+    }
+  }
+
+  return lines.join(u'\n');
+
+}
+
+std::optional<TagLib::ID3v2::SynchronizedLyricsFrame::SynchedTextList> TagReaderTagLib::LRCToSynchedText(const QString &lrc) {
+
+  const std::optional<Utilities::LRCLines> lrc_lines = Utilities::ParseLRC(lrc);
+  if (!lrc_lines.has_value()) {
+    return std::nullopt;
+  }
+
+  TagLib::ID3v2::SynchronizedLyricsFrame::SynchedTextList synched_text;
+  for (const Utilities::LRCLine &lrc_line : *lrc_lines) {
+    synched_text.append(TagLib::ID3v2::SynchronizedLyricsFrame::SynchedText(lrc_line.time, QStringToTagLibString(lrc_line.text)));
+  }
+
+  return synched_text;
+
+}
+
+bool TagReaderTagLib::SetVorbisComments(TagLib::Ogg::XiphComment *vorbis_comment, const Song &song, const QString &previous_track) const {
+
+  const TagLib::Ogg::FieldListMap fields = vorbis_comment->fieldListMap();
+  const QString previous_disc = fields.contains(kVorbisComment_Disc) && !fields[kVorbisComment_Disc].isEmpty() ? TagLibStringToQString(fields[kVorbisComment_Disc].front()) : QString();
 
   vorbis_comment->addField(kVorbisComment_Composer, QStringToTagLibString(song.composer()), true);
   vorbis_comment->addField(kVorbisComment_ComposerSort, QStringToTagLibString(song.composersort()), true);
   vorbis_comment->addField(kVorbisComment_Performer, QStringToTagLibString(song.performer()), true);
   vorbis_comment->addField(kVorbisComment_PerformerSort, QStringToTagLibString(song.performersort()), true);
   vorbis_comment->addField(kVorbisComment_Grouping1, QStringToTagLibString(song.grouping()), true);
-  vorbis_comment->addField(kVorbisComment_Disc, QStringToTagLibString(song.disc() <= 0 ? QString() : QString::number(song.disc())), true);
+  vorbis_comment->addField(kVorbisComment_Track, QStringToTagLibString(NumberWithTotal(song.track(), previous_track)), true);
+  vorbis_comment->addField(kVorbisComment_Disc, QStringToTagLibString(NumberWithTotal(song.disc(), previous_disc)), true);
   vorbis_comment->addField(kVorbisComment_Compilation, QStringToTagLibString(song.compilation() ? u"1"_s : QString()), true);
 
   // Try to be coherent, the two forms are used but the first one is preferred
@@ -1440,22 +1797,39 @@ void TagReaderTagLib::SetVorbisComments(TagLib::Ogg::XiphComment *vorbis_comment
   vorbis_comment->addField(kVorbisComment_ArtistSort, QStringToTagLibString(song.artistsort()), true);
   vorbis_comment->addField(kVorbisComment_TitleSort, QStringToTagLibString(song.titlesort()), true);
 
-  vorbis_comment->addField(kVorbisComment_Lyrics, QStringToTagLibString(song.lyrics()), true);
-  vorbis_comment->removeFields(kVorbisComment_UnsyncedLyrics);
+  // Lyrics stored elsewhere, in the database only or in an LRC file next to the media file, are not written to the tags.
+  if (WriteLyricsToTags(song.lyrics_storage_type())) {
+    SetLyrics(vorbis_comment, song.lyrics());
+  }
+  if (WriteLyricsToTags(song.synced_lyrics_storage_type()) && !SetSyncedLyrics(vorbis_comment, song.synced_lyrics())) {
+    return false;
+  }
   if (!song.musicbrainz_recording_id().isEmpty()) {
     vorbis_comment->addField(kVorbisComment_MusicBrainz_TackId, QStringToTagLibString(song.musicbrainz_recording_id()), true);
   }
 
+  return true;
+
 }
 
-void TagReaderTagLib::SetAPETag(TagLib::APE::Tag *tag, const Song &song) const {
+void TagReaderTagLib::SetAPETag(TagLib::APE::Tag *tag, const Song &song, const QString &previous_track) const {
+
+  const TagLib::APE::ItemListMap items = tag->itemListMap();
+  const QString previous_disc = items.contains(kAPE_Disc) ? TagLibStringToQString(items[kAPE_Disc].toString()) : QString();
 
   tag->setItem(kAPE_AlbumArtist, TagLib::APE::Item(kAPE_AlbumArtist, TagLib::StringList(QStringToTagLibString(song.albumartist()))));
-  tag->addValue(kAPE_Disc, QStringToTagLibString(song.disc() <= 0 ? QString() : QString::number(song.disc())), true);
+  tag->addValue(kAPE_Track, QStringToTagLibString(NumberWithTotal(song.track(), previous_track)), true);
+  tag->addValue(kAPE_Disc, QStringToTagLibString(NumberWithTotal(song.disc(), previous_disc)), true);
   tag->setItem(kAPE_Composer, TagLib::APE::Item(kAPE_Composer, TagLib::StringList(QStringToTagLibString(song.composer()))));
   tag->setItem(kAPE_Grouping, TagLib::APE::Item(kAPE_Grouping, TagLib::StringList(QStringToTagLibString(song.grouping()))));
   tag->setItem(kAPE_Performer, TagLib::APE::Item(kAPE_Performer, TagLib::StringList(QStringToTagLibString(song.performer()))));
-  tag->setItem(kAPE_Lyrics, TagLib::APE::Item(kAPE_Lyrics, QStringToTagLibString(song.lyrics())));
+  // Lyrics stored elsewhere, in the database only or in an LRC file next to the media file, are not written to the tags.
+  if (WriteLyricsToTags(song.lyrics_storage_type())) {
+    SetLyrics(tag, song.lyrics());
+  }
+  if (WriteLyricsToTags(song.synced_lyrics_storage_type())) {
+    SetSyncedLyrics(tag, song.synced_lyrics());
+  }
   tag->addValue(kAPE_Compilation, QStringToTagLibString(song.compilation() ? QString::number(1) : QString()), true);
   if (!song.musicbrainz_recording_id().isEmpty()) {
     tag->setItem(kAPE_MusicBrainz_TackId, TagLib::APE::Item(kAPE_MusicBrainz_TackId, TagLib::StringList(QStringToTagLibString(song.musicbrainz_recording_id()))));
@@ -1467,7 +1841,10 @@ void TagReaderTagLib::SetASFTag(TagLib::ASF::Tag *tag, const Song &song) const {
 
   SetAsfAttribute(tag, kASF_AlbumArtist, song.albumartist());
   SetAsfAttribute(tag, kASF_Composer, song.composer());
-  SetAsfAttribute(tag, kASF_Lyrics, song.lyrics());
+  // Lyrics stored elsewhere are not written to the tags.
+  if (WriteLyricsToTags(song.lyrics_storage_type())) {
+    SetLyrics(tag, song.lyrics());
+  }
   SetAsfAttribute(tag, kASF_Disc, song.disc());
   SetAsfAttribute(tag, kASF_OriginalDate, song.originalyear());
   SetAsfAttribute(tag, kASF_OriginalYear, song.originalyear());
@@ -1483,7 +1860,8 @@ void TagReaderTagLib::SetAsfAttribute(TagLib::ASF::Tag *tag, const char *attribu
     }
   }
   else {
-    tag->addAttribute(attribute, QStringToTagLibString(value));
+    // Replace any existing values, adding would keep the old value first, which is the one read back.
+    tag->setAttribute(attribute, QStringToTagLibString(value));
   }
 
 }
@@ -1496,7 +1874,7 @@ void TagReaderTagLib::SetAsfAttribute(TagLib::ASF::Tag *tag, const char *attribu
     }
   }
   else {
-    tag->addAttribute(attribute, QStringToTagLibString(QString::number(value)));
+    tag->setAttribute(attribute, QStringToTagLibString(QString::number(value)));
   }
 
 }
@@ -1514,7 +1892,8 @@ TagReaderResult TagReaderTagLib::LoadEmbeddedCover(const QString &filename, QByt
 
   qLog(Debug) << "Loading cover from" << filename;
 
-  ScopedPtr<TagLib::FileRef> fileref(factory_->GetFileRef(filename));
+  ScopedPtr<TagLib::IOStream> stream(factory_->GetReadOnlyStream(filename));
+  ScopedPtr<TagLib::FileRef> fileref(factory_->GetFileRef(&*stream));
   if (!fileref || fileref->isNull()) {
     qLog(Error) << "TagLib could not open file" << filename;
     return TagReaderResult::ErrorCode::FileOpenError;
@@ -1533,7 +1912,7 @@ TagReaderResult TagReaderTagLib::LoadEmbeddedCover(const QString &filename, QByt
             data = QByteArray(picture->data().data(), picture->data().size());
             return TagReaderResult::ErrorCode::Success;
           }
-          else if (picture->type() == TagLib::FLAC::Picture::Other) {
+          else if (picture->type() == TagLib::FLAC::Picture::Other && data.isEmpty()) {
             data = QByteArray(picture->data().data(), picture->data().size());
           }
         }
@@ -1586,7 +1965,7 @@ TagReaderResult TagReaderTagLib::LoadEmbeddedCover(const QString &filename, QByt
           data = QByteArray(picture->data().data(), picture->data().size());
           return TagReaderResult::ErrorCode::Success;
         }
-        else if (picture->type() == TagLib::FLAC::Picture::Other) {
+        else if (picture->type() == TagLib::FLAC::Picture::Other && data.isEmpty()) {
           data = QByteArray(picture->data().data(), picture->data().size());
         }
       }
@@ -1659,12 +2038,22 @@ TagReaderResult TagReaderTagLib::LoadEmbeddedCover(const QString &filename, QByt
 
 QByteArray TagReaderTagLib::LoadEmbeddedCover(TagLib::ID3v2::Tag *tag) const {
 
+  // The front cover is preferred, like for FLAC pictures, other pictures, like the back cover, are not the cover.
   const TagLib::ID3v2::FrameList apic_frames = tag->frameListMap()[kID3v2_CoverArt];
-  if (apic_frames.isEmpty()) {
+  const TagLib::ID3v2::AttachedPictureFrame *cover_picture = nullptr;
+  for (TagLib::ID3v2::Frame *frame : apic_frames) {
+    const TagLib::ID3v2::AttachedPictureFrame *picture = dynamic_cast<const TagLib::ID3v2::AttachedPictureFrame*>(frame);
+    if (!picture || picture->picture().isEmpty() || !IsCoverPicture(picture->type())) continue;
+    if (picture->type() == TagLib::ID3v2::AttachedPictureFrame::FrontCover) {
+      cover_picture = picture;
+      break;
+    }
+    if (!cover_picture) cover_picture = picture;
+  }
+  if (!cover_picture) {
     return QByteArray();
   }
-  TagLib::ID3v2::AttachedPictureFrame *picture = static_cast<TagLib::ID3v2::AttachedPictureFrame*>(apic_frames.front());
-  return QByteArray(reinterpret_cast<const char*>(picture->picture().data()), picture->picture().size());
+  return QByteArray(reinterpret_cast<const char*>(cover_picture->picture().data()), cover_picture->picture().size());
 
 }
 
@@ -1685,9 +2074,17 @@ QByteArray TagReaderTagLib::LoadEmbeddedCover(TagLib::APE::Tag *tag) const {
 
 void TagReaderTagLib::SetEmbeddedCover(TagLib::FLAC::File *flac_file, TagLib::Ogg::XiphComment *vorbis_comment, const QByteArray &data, const QString &mimetype) const {
 
-  (void)vorbis_comment;
+  // TagLib reads the cover in the old COVERART field, and in METADATA_BLOCK_PICTURE fields, as pictures of the Vorbis comment, which other players show as the cover too.
+  // Those covers are removed, the cover is saved as a picture of the FLAC file.
+  if (vorbis_comment) {
+    SetEmbeddedCover(vorbis_comment, QByteArray(), QString());
+  }
 
+  const TagLib::List<TagLib::FLAC::Picture*> other_pictures = CopyOtherPictures(flac_file->pictureList());
   flac_file->removePictures();
+  for (TagLib::FLAC::Picture *picture : other_pictures) {
+    flac_file->addPicture(picture);
+  }
 
   if (!data.isEmpty()) {
     TagLib::FLAC::Picture *picture = new TagLib::FLAC::Picture();
@@ -1701,7 +2098,14 @@ void TagReaderTagLib::SetEmbeddedCover(TagLib::FLAC::File *flac_file, TagLib::Og
 
 void TagReaderTagLib::SetEmbeddedCover(TagLib::Ogg::XiphComment *vorbis_comment, const QByteArray &data, const QString &mimetype) const {
 
+  // TagLib reads the cover in the old COVERART field as a picture, which is removed below, the field with its MIME type is removed too.
+  RemoveLegacyCoverArt(vorbis_comment);
+
+  const TagLib::List<TagLib::FLAC::Picture*> other_pictures = CopyOtherPictures(vorbis_comment->pictureList());
   vorbis_comment->removeAllPictures();
+  for (TagLib::FLAC::Picture *picture : other_pictures) {
+    vorbis_comment->addPicture(picture);
+  }
 
   if (!data.isEmpty()) {
     TagLib::FLAC::Picture *picture = new TagLib::FLAC::Picture();
@@ -1713,13 +2117,22 @@ void TagReaderTagLib::SetEmbeddedCover(TagLib::Ogg::XiphComment *vorbis_comment,
 
 }
 
+void TagReaderTagLib::RemoveLegacyCoverArt(TagLib::Ogg::XiphComment *vorbis_comment) {
+
+  vorbis_comment->removeFields(kVorbisComment_CoverArt);
+  vorbis_comment->removeFields(kVorbisComment_CoverArtMime);
+
+}
+
 void TagReaderTagLib::SetEmbeddedCover(TagLib::ID3v2::Tag *tag, const QByteArray &data, const QString &mimetype) const {
 
-  // Remove existing covers
-  TagLib::ID3v2::FrameList apiclist = tag->frameListMap()[kID3v2_CoverArt];
-  for (TagLib::ID3v2::FrameList::ConstIterator it = apiclist.begin(); it != apiclist.end(); ++it) {
-    TagLib::ID3v2::AttachedPictureFrame *frame = dynamic_cast<TagLib::ID3v2::AttachedPictureFrame*>(*it);
-    tag->removeFrame(frame, false);
+  // Remove the existing covers, other pictures, like the back cover, are kept.
+  const TagLib::ID3v2::FrameList apiclist = tag->frameListMap()[kID3v2_CoverArt];
+  for (TagLib::ID3v2::Frame *frame : apiclist) {
+    const TagLib::ID3v2::AttachedPictureFrame *picture = dynamic_cast<const TagLib::ID3v2::AttachedPictureFrame*>(frame);
+    if (!picture || IsCoverPicture(picture->type())) {
+      tag->removeFrame(frame, true);
+    }
   }
 
   if (!data.isEmpty()) {
@@ -1772,13 +2185,23 @@ TagReaderResult TagReaderTagLib::SaveEmbeddedCover(const QString &filename, cons
     return TagReaderResult::ErrorCode::FileDoesNotExist;
   }
 
-  ScopedPtr<TagLib::FileRef> fileref(factory_->GetFileRef(filename));
-  if (!fileref || fileref->isNull()) {
-    qLog(Error) << "TagLib could not open file" << filename;
+  AlbumCoverTagData cover;
+  const TagReaderResult cover_result = LoadAlbumCoverTagData(filename, save_tag_cover_data, cover);
+  if (!cover_result.success()) {
+    return cover_result;
+  }
+
+  FileWriteGuard write_guard(filename);
+  if (!write_guard.Init()) {
     return TagReaderResult::ErrorCode::FileOpenError;
   }
 
-  const AlbumCoverTagData cover = LoadAlbumCoverTagData(filename, save_tag_cover_data);
+  ScopedPtr<TagLib::IOStream> stream(factory_->GetReadWriteStream(write_guard.working_filename()));
+  ScopedPtr<TagLib::FileRef> fileref(factory_->GetFileRef(&*stream));
+  if (!fileref || fileref->isNull()) {
+    qLog(Error) << "TagLib could not open file" << write_guard.working_filename();
+    return TagReaderResult::ErrorCode::FileOpenError;
+  }
 
   // FLAC
   if (TagLib::FLAC::File *file_flac = dynamic_cast<TagLib::FLAC::File*>(fileref->file())) {
@@ -1795,7 +2218,7 @@ TagReaderResult TagReaderTagLib::SaveEmbeddedCover(const QString &filename, cons
 
   // MP3
   else if (TagLib::MPEG::File *file_mp3 = dynamic_cast<TagLib::MPEG::File*>(fileref->file())) {
-    TagLib::ID3v2::Tag *tag = file_mp3->ID3v2Tag();
+    TagLib::ID3v2::Tag *tag = file_mp3->ID3v2Tag(true);
     if (tag) {
       SetEmbeddedCover(tag, cover.data, cover.mimetype);
     }
@@ -1829,13 +2252,14 @@ TagReaderResult TagReaderTagLib::SaveEmbeddedCover(const QString &filename, cons
     return TagReaderResult::ErrorCode::Unsupported;
   }
 
-  const bool success = fileref->file()->save();
-#ifdef Q_OS_LINUX
-  if (success) {
-    // Linux: inotify doesn't seem to notice the change to the file unless we change the timestamps as well. (this is what touch does)
-    utimensat(0, QFile::encodeName(filename).constData(), nullptr, 0);
+  const bool success = SaveFile(&*fileref);
+
+  fileref.reset();
+  stream.reset();
+  if (success && !write_guard.Commit()) {
+    qLog(Error) << "Failed to write edited file back to" << filename;
+    return TagReaderResult::ErrorCode::FileSaveError;
   }
-#endif  // Q_OS_LINUX
 
   return success ? TagReaderResult::ErrorCode::Success : TagReaderResult::ErrorCode::FileSaveError;
 
@@ -1926,9 +2350,15 @@ TagReaderResult TagReaderTagLib::SaveSongPlaycount(const QString &filename, cons
     return TagReaderResult::ErrorCode::FileDoesNotExist;
   }
 
-  ScopedPtr<TagLib::FileRef> fileref(factory_->GetFileRef(filename));
+  FileWriteGuard write_guard(filename);
+  if (!write_guard.Init()) {
+    return TagReaderResult::ErrorCode::FileOpenError;
+  }
+
+  ScopedPtr<TagLib::IOStream> stream(factory_->GetReadWriteStream(write_guard.working_filename()));
+  ScopedPtr<TagLib::FileRef> fileref(factory_->GetFileRef(&*stream));
   if (!fileref || fileref->isNull()) {
-    qLog(Error) << "TagLib could not open file" << filename;
+    qLog(Error) << "TagLib could not open file" << write_guard.working_filename();
     return TagReaderResult::ErrorCode::FileOpenError;
   }
 
@@ -1975,21 +2405,22 @@ TagReaderResult TagReaderTagLib::SaveSongPlaycount(const QString &filename, cons
   }
   else if (TagLib::ASF::File *asf_file = dynamic_cast<TagLib::ASF::File*>(fileref->file())) {
     TagLib::ASF::Tag *tag = asf_file->tag();
-    if (tag && playcount > 0) {
-      tag->addAttribute(kASF_FMPS_Playcount, TagLib::ASF::Attribute(QStringToTagLibString(QString::number(playcount))));
+    if (tag) {
+      SetPlaycount(tag, playcount);
     }
   }
   else {
     return TagReaderResult::ErrorCode::Unsupported;
   }
 
-  const bool success = fileref->save();
-#ifdef Q_OS_LINUX
-  if (success) {
-    // Linux: inotify doesn't seem to notice the change to the file unless we change the timestamps as well. (this is what touch does)
-    utimensat(0, QFile::encodeName(filename).constData(), nullptr, 0);
+  const bool success = SaveFile(&*fileref);
+
+  fileref.reset();
+  stream.reset();
+  if (success && !write_guard.Commit()) {
+    qLog(Error) << "Failed to write edited file back to" << filename;
+    return TagReaderResult::ErrorCode::FileSaveError;
   }
-#endif  // Q_OS_LINUX
 
   return success ? TagReaderResult::ErrorCode::Success : TagReaderResult::ErrorCode::FileSaveError;
 
@@ -2035,7 +2466,13 @@ void TagReaderTagLib::SetRating(TagLib::MP4::Tag *tag, const float rating) const
 
 void TagReaderTagLib::SetRating(TagLib::ASF::Tag *tag, const float rating) const {
 
-  tag->addAttribute(kASF_FMPS_Rating, TagLib::ASF::Attribute(QStringToTagLibString(QString::number(rating))));
+  // Replace any existing values, adding would keep the old value first.
+  if (rating > 0.0F) {
+    tag->setAttribute(kASF_FMPS_Rating, TagLib::ASF::Attribute(QStringToTagLibString(QString::number(rating))));
+  }
+  else {
+    tag->removeItem(kASF_FMPS_Rating);
+  }
 
 }
 
@@ -2056,9 +2493,15 @@ TagReaderResult TagReaderTagLib::SaveSongRating(const QString &filename, const f
     return TagReaderResult::ErrorCode::Success;
   }
 
-  ScopedPtr<TagLib::FileRef> fileref(factory_->GetFileRef(filename));
+  FileWriteGuard write_guard(filename);
+  if (!write_guard.Init()) {
+    return TagReaderResult::ErrorCode::FileOpenError;
+  }
+
+  ScopedPtr<TagLib::IOStream> stream(factory_->GetReadWriteStream(write_guard.working_filename()));
+  ScopedPtr<TagLib::FileRef> fileref(factory_->GetFileRef(&*stream));
   if (!fileref || fileref->isNull()) {
-    qLog(Error) << "TagLib could not open file" << filename;
+    qLog(Error) << "TagLib could not open file" << write_guard.working_filename();
     return TagReaderResult::ErrorCode::FileOpenError;
   }
 
@@ -2112,16 +2555,231 @@ TagReaderResult TagReaderTagLib::SaveSongRating(const QString &filename, const f
     return TagReaderResult::ErrorCode::Unsupported;
   }
 
-  const bool success = fileref->save();
-#ifdef Q_OS_LINUX
-  if (success) {
-    // Linux: inotify doesn't seem to notice the change to the file unless we change the timestamps as well. (this is what touch does)
-    utimensat(0, QFile::encodeName(filename).constData(), nullptr, 0);
-  }
-#endif  // Q_OS_LINUX
-
+  const bool success = SaveFile(&*fileref);
   if (!success) {
-    qLog(Error) << "TagLib hasn't been able to save file" << filename;
+    qLog(Error) << "TagLib hasn't been able to save file" << write_guard.working_filename();
+  }
+
+  fileref.reset();
+  stream.reset();
+  if (success && !write_guard.Commit()) {
+    qLog(Error) << "Failed to write edited file back to" << filename;
+    return TagReaderResult::ErrorCode::FileSaveError;
+  }
+
+  return success ? TagReaderResult::ErrorCode::Success : TagReaderResult::ErrorCode::FileSaveError;
+
+}
+
+void TagReaderTagLib::SetLyrics(TagLib::Ogg::XiphComment *vorbis_comment, const QString &lyrics) const {
+
+  vorbis_comment->addField(kVorbisComment_UnsyncedLyrics, QStringToTagLibString(lyrics), true);
+
+  // Plain lyrics in LYRICS and SYNCEDLYRICS are replaced by UNSYNCEDLYRICS, synchronized lyrics in them are left alone.
+  if (HasPlainLyrics(vorbis_comment, kVorbisComment_Lyrics)) {
+    vorbis_comment->removeFields(kVorbisComment_Lyrics);
+  }
+  if (HasPlainLyrics(vorbis_comment, kVorbisComment_SyncedLyrics)) {
+    vorbis_comment->removeFields(kVorbisComment_SyncedLyrics);
+  }
+
+}
+
+void TagReaderTagLib::SetLyrics(TagLib::APE::Tag *tag, const QString &lyrics) const {
+
+  tag->setItem(kAPE_Lyrics, TagLib::APE::Item(kAPE_Lyrics, QStringToTagLibString(lyrics)));
+
+}
+
+void TagReaderTagLib::SetLyrics(TagLib::MP4::Tag *tag, const QString &lyrics) const {
+
+  tag->setItem(kMP4_Lyrics, TagLib::StringList(QStringToTagLibString(lyrics)));
+
+}
+
+void TagReaderTagLib::SetLyrics(TagLib::ASF::Tag *tag, const QString &lyrics) const {
+
+  SetAsfAttribute(tag, kASF_Lyrics, lyrics);
+
+}
+
+bool TagReaderTagLib::SetSyncedLyrics(TagLib::Ogg::XiphComment *vorbis_comment, const QString &synced_lyrics) const {
+
+  // LYRICS which is not valid LRC is read back as plain lyrics, so do not save it.
+  const std::optional<Utilities::LRCLines> lrc_lines = Utilities::ParseLRC(synced_lyrics);
+  if (!lrc_lines.has_value()) {
+    qLog(Error) << "Synchronized lyrics are not valid LRC, not saving tags";
+    return false;
+  }
+
+  // Synchronized lyrics are written to LYRICS, so move plain lyrics in it to UNSYNCEDLYRICS instead of overwriting them, unless UNSYNCEDLYRICS already has the lyrics which are read.
+  // Plain lyrics in SYNCEDLYRICS, which is removed, are moved the same way, after LYRICS, since plain lyrics in LYRICS are read first.
+  for (const char *field : {kVorbisComment_Lyrics, kVorbisComment_SyncedLyrics}) {
+    if (HasPlainLyrics(vorbis_comment, field) && !vorbis_comment->contains(kVorbisComment_UnsyncedLyrics)) {
+      vorbis_comment->addField(kVorbisComment_UnsyncedLyrics, vorbis_comment->fieldListMap()[field].front(), true);
+    }
+  }
+  vorbis_comment->removeFields(kVorbisComment_SyncedLyrics);
+  // LRC without lines, such as only whitespace, clears the synchronized lyrics.
+  vorbis_comment->addField(kVorbisComment_Lyrics, lrc_lines->isEmpty() ? TagLib::String() : QStringToTagLibString(synced_lyrics), true);
+
+  return true;
+
+}
+
+void TagReaderTagLib::SetSyncedLyrics(TagLib::APE::Tag *tag, const QString &synced_lyrics) const {
+
+  if (synced_lyrics.isEmpty()) {
+    tag->removeItem(kAPE_SyncedLyrics);
+  }
+  else {
+    tag->setItem(kAPE_SyncedLyrics, TagLib::APE::Item(kAPE_SyncedLyrics, QStringToTagLibString(synced_lyrics)));
+  }
+
+}
+
+TagReaderResult TagReaderTagLib::SaveSongLyrics(const QString &filename, const QString &lyrics) const {
+
+  return SaveLyricsToFile(filename, lyrics, false);
+
+}
+
+TagReaderResult TagReaderTagLib::SaveSongSyncedLyrics(const QString &filename, const QString &synced_lyrics) const {
+
+  return SaveLyricsToFile(filename, synced_lyrics, true);
+
+}
+
+TagReaderResult TagReaderTagLib::SaveLyricsToFile(const QString &filename, const QString &lyrics, const bool synced) const {
+
+  if (filename.isEmpty()) {
+    return TagReaderResult::ErrorCode::FilenameMissing;
+  }
+
+  qLog(Debug) << "Saving song" << (synced ? "synchronized lyrics" : "lyrics") << "to" << filename;
+
+  if (!QFile::exists(filename)) {
+    qLog(Error) << "File" << filename << "does not exist";
+    return TagReaderResult::ErrorCode::FileDoesNotExist;
+  }
+
+  FileWriteGuard write_guard(filename);
+  if (!write_guard.Init()) {
+    return TagReaderResult::ErrorCode::FileOpenError;
+  }
+
+  ScopedPtr<TagLib::IOStream> stream(factory_->GetReadWriteStream(write_guard.working_filename()));
+  ScopedPtr<TagLib::FileRef> fileref(factory_->GetFileRef(&*stream));
+  if (!fileref || fileref->isNull()) {
+    qLog(Error) << "TagLib could not open file" << write_guard.working_filename();
+    return TagReaderResult::ErrorCode::FileOpenError;
+  }
+
+  // Synchronized lyrics are only supported in Vorbis comments, APE and ID3v2 tags.
+  bool id3v2 = false;
+  TagLib::ID3v2::Tag *id3v2_tag = nullptr;
+  if (TagLib::FLAC::File *flac_file = dynamic_cast<TagLib::FLAC::File*>(fileref->file())) {
+    if (TagLib::Ogg::XiphComment *vorbis_comment = flac_file->xiphComment(true)) {
+      if (synced) {
+        if (!SetSyncedLyrics(vorbis_comment, lyrics)) {
+          return TagReaderResult(TagReaderResult::ErrorCode::CustomError, QObject::tr("Synchronized lyrics are not valid LRC"));
+        }
+      }
+      else {
+        SetLyrics(vorbis_comment, lyrics);
+      }
+    }
+  }
+  else if (TagLib::WavPack::File *wavpack_file = dynamic_cast<TagLib::WavPack::File*>(fileref->file())) {
+    if (TagLib::APE::Tag *tag = wavpack_file->APETag(true)) {
+      if (synced) SetSyncedLyrics(tag, lyrics);
+      else SetLyrics(tag, lyrics);
+    }
+  }
+  else if (TagLib::APE::File *ape_file = dynamic_cast<TagLib::APE::File*>(fileref->file())) {
+    if (TagLib::APE::Tag *tag = ape_file->APETag(true)) {
+      if (synced) SetSyncedLyrics(tag, lyrics);
+      else SetLyrics(tag, lyrics);
+    }
+  }
+  else if (TagLib::MPC::File *mpc_file = dynamic_cast<TagLib::MPC::File*>(fileref->file())) {
+    if (TagLib::APE::Tag *tag = mpc_file->APETag(true)) {
+      if (synced) SetSyncedLyrics(tag, lyrics);
+      else SetLyrics(tag, lyrics);
+    }
+  }
+  else if (TagLib::Ogg::XiphComment *vorbis_comment = dynamic_cast<TagLib::Ogg::XiphComment*>(fileref->file()->tag())) {
+    if (synced) {
+      if (!SetSyncedLyrics(vorbis_comment, lyrics)) {
+        return TagReaderResult(TagReaderResult::ErrorCode::CustomError, QObject::tr("Synchronized lyrics are not valid LRC"));
+      }
+    }
+    else {
+      SetLyrics(vorbis_comment, lyrics);
+    }
+  }
+  else if (TagLib::MPEG::File *mpeg_file = dynamic_cast<TagLib::MPEG::File*>(fileref->file())) {
+    id3v2 = true;
+    id3v2_tag = mpeg_file->ID3v2Tag(true);
+  }
+  else if (TagLib::RIFF::WAV::File *wav_file = dynamic_cast<TagLib::RIFF::WAV::File*>(fileref->file())) {
+    id3v2 = true;
+    id3v2_tag = wav_file->ID3v2Tag();
+  }
+  else if (TagLib::RIFF::AIFF::File *aiff_file = dynamic_cast<TagLib::RIFF::AIFF::File*>(fileref->file())) {
+    id3v2 = true;
+    id3v2_tag = aiff_file->tag();
+  }
+  else if (TagLib::MP4::File *mp4_file = dynamic_cast<TagLib::MP4::File*>(fileref->file())) {
+    if (synced) {
+      qLog(Error) << "Saving synchronized lyrics is not supported for" << filename;
+      return TagReaderResult::ErrorCode::Unsupported;
+    }
+    if (TagLib::MP4::Tag *tag = mp4_file->tag()) {
+      SetLyrics(tag, lyrics);
+    }
+  }
+  else if (TagLib::ASF::File *asf_file = dynamic_cast<TagLib::ASF::File*>(fileref->file())) {
+    if (synced) {
+      qLog(Error) << "Saving synchronized lyrics is not supported for" << filename;
+      return TagReaderResult::ErrorCode::Unsupported;
+    }
+    if (TagLib::ASF::Tag *tag = asf_file->tag()) {
+      SetLyrics(tag, lyrics);
+    }
+  }
+  else {
+    qLog(Error) << "Unsupported file for saving" << (synced ? "synchronized lyrics" : "lyrics") << "for" << filename;
+    return TagReaderResult::ErrorCode::Unsupported;
+  }
+
+  // TagLib always returns an ID3v2 tag for these files, but do not report success if nothing could be written.
+  if (id3v2 && !id3v2_tag) {
+    qLog(Error) << "No ID3v2 tag available for saving" << (synced ? "synchronized lyrics" : "lyrics") << "to" << filename;
+    return TagReaderResult::ErrorCode::FileSaveError;
+  }
+
+  if (id3v2_tag) {
+    if (synced) {
+      if (!SetSyncLyricsFrame(lyrics, id3v2_tag)) {
+        return TagReaderResult(TagReaderResult::ErrorCode::CustomError, QObject::tr("Synchronized lyrics are not valid LRC"));
+      }
+    }
+    else {
+      SetUnsyncLyricsFrame(lyrics, id3v2_tag);
+    }
+  }
+
+  const bool success = SaveFile(&*fileref);
+  if (!success) {
+    qLog(Error) << "TagLib hasn't been able to save file" << write_guard.working_filename();
+  }
+
+  fileref.reset();
+  stream.reset();
+  if (success && !write_guard.Commit()) {
+    qLog(Error) << "Failed to write edited file back to" << filename;
+    return TagReaderResult::ErrorCode::FileSaveError;
   }
 
   return success ? TagReaderResult::ErrorCode::Success : TagReaderResult::ErrorCode::FileSaveError;

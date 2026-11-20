@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2014, David Sansome <me@davidsansome.com>
- * Copyright 2019-2024, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -124,8 +124,9 @@ void MoodbarBuilder::Normalize(QList<Rgb> *vals, double Rgb::*member) {
       }
     }
   }
-  avgu /= tu;
-  avgb /= tb;
+  // Guard against flat input where no frames fall into a bucket (division by zero -> NaN).
+  if (tu > 0) avgu /= tu; else avgu = avg;
+  if (tb > 0) avgb /= tb; else avgb = avg;
 
   tu = 0;
   tb = 0;
@@ -144,8 +145,8 @@ void MoodbarBuilder::Normalize(QList<Rgb> *vals, double Rgb::*member) {
       }
     }
   }
-  avguu /= tu;
-  avgbb /= tb;
+  if (tu > 0) avguu /= tu; else avguu = avg;
+  if (tb > 0) avgbb /= tb; else avgbb = avg;
 
   mini = std::max(avg + (avgb - avg) * 2, avgbb);
   maxi = std::min(avg + (avgu - avg) * 2, avguu);
@@ -163,10 +164,12 @@ void MoodbarBuilder::Normalize(QList<Rgb> *vals, double Rgb::*member) {
 
 QByteArray MoodbarBuilder::Finish(const int width) {
 
+  // Without frames, like for a track shorter than a frame, there is no moodbar, return empty data instead of uninitialized data.
+  if (frames_.isEmpty() || width <= 0) return QByteArray();
+
   QByteArray ret;
   ret.resize(width * 3);
   char *data = ret.data();
-  if (frames_.count() == 0) return ret;
 
   Normalize(&frames_, &Rgb::r);
   Normalize(&frames_, &Rgb::g);
@@ -182,14 +185,13 @@ QByteArray MoodbarBuilder::Finish(const int width) {
       rgb.r += frame.r * 255;
       rgb.g += frame.g * 255;
       rgb.b += frame.b * 255;
-      frames_[j] = rgb;
     }
 
     const int n = end - start;
 
-    *(data++) = static_cast<char>(rgb.r / n);
-    *(data++) = static_cast<char>(rgb.g / n);
-    *(data++) = static_cast<char>(rgb.b / n);
+    *(data++) = static_cast<char>(static_cast<uchar>(rgb.r / n));
+    *(data++) = static_cast<char>(static_cast<uchar>(rgb.g / n));
+    *(data++) = static_cast<char>(static_cast<uchar>(rgb.b / n));
 
   }
 

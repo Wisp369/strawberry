@@ -2,6 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -32,7 +33,8 @@
 #include "core/settings.h"
 
 namespace {
-constexpr char kSettingsGroup[] = "Transcoder/ffenc_wmav2";
+constexpr char kSettingsGroup[] = "Transcoder/avenc_wmav2";
+constexpr char kBitrate[] = "bitrate";
 }
 
 TranscoderOptionsASF::TranscoderOptionsASF(QWidget *parent) : TranscoderOptionsInterface(parent), ui_(new Ui_TranscoderOptionsASF) {
@@ -47,7 +49,7 @@ void TranscoderOptionsASF::Load() {
 
   Settings s;
   s.beginGroup(QLatin1String(kSettingsGroup) + settings_postfix_);
-  ui_->bitrate_slider->setValue(s.value("bitrate", 320000).toInt() / 1000);
+  ui_->bitrate_slider->setValue(s.value(kBitrate, 320000).toInt() / 1000);
   s.endGroup();
 
 }
@@ -56,7 +58,7 @@ void TranscoderOptionsASF::Save() {
 
   Settings s;
   s.beginGroup(QLatin1String(kSettingsGroup) + settings_postfix_);
-  s.setValue("bitrate", ui_->bitrate_slider->value() * 1000);
+  s.setValue(kBitrate, ui_->bitrate_slider->value() * 1000);
   s.endGroup();
 
 }

@@ -1,6 +1,7 @@
 /*
  * Strawberry Music Player
  * Copyright 2026, Malte Zilinski <malte@zilinski.eu>
+ * Copyright 2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -32,6 +33,7 @@ class QMenu;
 class QAction;
 class QShowEvent;
 class QContextMenuEvent;
+class QSortFilterProxyModel;
 
 class RadioBrowserSearchModel;
 class RadioBrowserService;
@@ -43,7 +45,7 @@ class RadioBrowserSearchView : public QWidget {
 
  public:
   explicit RadioBrowserSearchView(QWidget *parent = nullptr);
-  ~RadioBrowserSearchView();
+  ~RadioBrowserSearchView() override;
 
   void Init(RadioBrowserService *service);
 
@@ -64,7 +66,7 @@ class RadioBrowserSearchView : public QWidget {
   void CountriesLoaded(const QList<QPair<QString, QString>> &countries);
   void AddSelectedToPlaylist();
   void ItemDoubleClicked(const QModelIndex &index);
-  void ShowContextMenu(const QPoint &pos);
+  void ShowContextMenu(const QPoint pos);
 
  private:
   void DoSearch();
@@ -72,6 +74,7 @@ class RadioBrowserSearchView : public QWidget {
   Ui_RadioBrowserSearchView *ui_;
   RadioBrowserService *service_;
   RadioBrowserSearchModel *model_;
+  QSortFilterProxyModel *sort_model_;
   QTimer *search_timer_;
   QMenu *context_menu_;
   QAction *action_add_to_playlist_;
@@ -79,8 +82,9 @@ class RadioBrowserSearchView : public QWidget {
   QString default_country_;
   int current_offset_;
   int search_limit_;
+  bool hide_broken_;
   bool has_more_;
-  bool initialized_;
+  bool countries_loaded_;
 };
 
 #endif  // RADIOBROWSERSEARCHVIEW_H

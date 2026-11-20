@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -18,6 +18,7 @@
  */
 
 #include "config.h"
+#include "apicredentials.h"
 
 #include <memory>
 
@@ -27,6 +28,7 @@
 #include <QTimer>
 
 #include "includes/shared_ptr.h"
+#include "utilities/cryptutils.h"
 #include "core/logging.h"
 #include "core/settings.h"
 #include "core/database.h"
@@ -36,7 +38,6 @@
 #include "core/urlhandlers.h"
 #include "core/oauthenticator.h"
 #include "constants/tidalsettings.h"
-#include "streaming/streamingsearchview.h"
 #include "collection/collectionbackend.h"
 #include "collection/collectionmodel.h"
 #include "covermanager/albumcoverloader.h"
@@ -56,6 +57,22 @@ const Song::Source TidalService::kSource = Song::Source::Tidal;
 
 const char TidalService::kApiUrl[] = "https://api.tidalhifi.com/v1";
 const char TidalService::kResourcesUrl[] = "https://resources.tidal.com";
+
+bool TidalService::HasCompiledCredentials() {
+#ifdef TIDAL_CLIENT_ID
+  return true;
+#else
+  return false;
+#endif
+}
+
+QString TidalService::CompiledClientId() {
+#ifdef TIDAL_CLIENT_ID
+  return Utilities::MaybeDecryptApiCredential(QStringLiteral(TIDAL_CLIENT_ID));
+#else
+  return QString();
+#endif
+}
 
 namespace {
 
@@ -97,6 +114,7 @@ TidalService::TidalService(const SharedPtr<TaskManager> task_manager,
       stream_url_method_(TidalSettings::StreamUrlMethod::StreamUrl),
       album_explicit_(false),
       remove_remastered_(true),
+      show_search_album_quality_(false),
       pending_search_id_(0),
       next_pending_search_id_(1),
       pending_search_type_(SearchType::Artists),
@@ -112,7 +130,9 @@ TidalService::TidalService(const SharedPtr<TaskManager> task_manager,
   oauth_->set_access_token_url(QUrl(QLatin1String(kOAuthAccessTokenUrl)));
   oauth_->set_scope(QLatin1String(kOAuthScope));
   oauth_->set_use_local_redirect_server(false);
-  oauth_->set_random_port(false);
+  oauth_->set_port_type(OAuthenticator::PortType::SetToRedirectURL);
+  oauth_->set_use_pkce(true);
+
   QObject::connect(oauth_, &OAuthenticator::AuthenticationFinished, this, &TidalService::OAuthFinished);
 
   // Backends
@@ -194,6 +214,42 @@ quint64 TidalService::user_id() const {
 
 }
 
+SharedPtr<CollectionBackend> TidalService::artists_collection_backend() {
+  return artists_collection_backend_;
+}
+
+SharedPtr<CollectionBackend> TidalService::albums_collection_backend() {
+  return albums_collection_backend_;
+}
+
+SharedPtr<CollectionBackend> TidalService::songs_collection_backend() {
+  return songs_collection_backend_;
+}
+
+CollectionModel *TidalService::artists_collection_model() {
+  return artists_collection_model_;
+}
+
+CollectionModel *TidalService::albums_collection_model() {
+  return albums_collection_model_;
+}
+
+CollectionModel *TidalService::songs_collection_model() {
+  return songs_collection_model_;
+}
+
+CollectionFilter *TidalService::artists_collection_filter_model() {
+  return artists_collection_model_->filter();
+}
+
+CollectionFilter *TidalService::albums_collection_filter_model() {
+  return albums_collection_model_->filter();
+}
+
+CollectionFilter *TidalService::songs_collection_filter_model() {
+  return songs_collection_model_->filter();
+}
+
 void TidalService::Exit() {
 
   wait_for_exit_ << &*artists_collection_backend_ << &*albums_collection_backend_ << &*songs_collection_backend_;
@@ -222,19 +278,22 @@ void TidalService::ReloadSettings() {
 
   Settings s;
   s.beginGroup(TidalSettings::kSettingsGroup);
-  enabled_ = s.value(TidalSettings::kEnabled, false).toBool();
-  client_id_ = s.value(TidalSettings::kClientId).toString();
-  quality_ = s.value(TidalSettings::kQuality, u"LOSSLESS"_s).toString();
-  quint64 search_delay = s.value(TidalSettings::kSearchDelay, 1500).toULongLong();
-  artistssearchlimit_ = s.value(TidalSettings::kArtistsSearchLimit, 4).toInt();
-  albumssearchlimit_ = s.value(TidalSettings::kAlbumsSearchLimit, 10).toInt();
-  songssearchlimit_ = s.value(TidalSettings::kSongsSearchLimit, 10).toInt();
-  fetchalbums_ = s.value(TidalSettings::kFetchAlbums, false).toBool();
-  coversize_ = s.value(TidalSettings::kCoverSize, u"640x640"_s).toString();
-  download_album_covers_ = s.value(TidalSettings::kDownloadAlbumCovers, true).toBool();
-  stream_url_method_ = static_cast<TidalSettings::StreamUrlMethod>(s.value(TidalSettings::kStreamUrl, static_cast<int>(TidalSettings::StreamUrlMethod::StreamUrl)).toInt());
-  album_explicit_ = s.value(TidalSettings::kAlbumExplicit, false).toBool();
-  remove_remastered_ = s.value(TidalSettings::kRemoveRemastered, true).toBool();
+  enabled_ = s.value(TidalSettings::kEnabled, TidalSettings::kDefaultEnabled).toBool();
+  const QString client_id = s.value(TidalSettings::kClientId).toString();
+  const bool use_custom_client_id = !HasCompiledCredentials() || s.value(TidalSettings::kUseCustomClientId, !client_id.isEmpty()).toBool();
+  client_id_ = use_custom_client_id ? client_id : CompiledClientId();
+  quality_ = s.value(TidalSettings::kQuality, QLatin1String(TidalSettings::kDefaultQuality)).toString();
+  quint64 search_delay = s.value(TidalSettings::kSearchDelay, TidalSettings::kDefaultSearchDelay).toULongLong();
+  artistssearchlimit_ = s.value(TidalSettings::kArtistsSearchLimit, TidalSettings::kDefaultArtistsSearchLimit).toInt();
+  albumssearchlimit_ = s.value(TidalSettings::kAlbumsSearchLimit, TidalSettings::kDefaultAlbumsSearchLimit).toInt();
+  songssearchlimit_ = s.value(TidalSettings::kSongsSearchLimit, TidalSettings::kDefaultSongsSearchLimit).toInt();
+  fetchalbums_ = s.value(TidalSettings::kFetchAlbums, TidalSettings::kDefaultFetchAlbums).toBool();
+  coversize_ = s.value(TidalSettings::kCoverSize, QLatin1String(TidalSettings::kDefaultCoverSize)).toString();
+  download_album_covers_ = s.value(TidalSettings::kDownloadAlbumCovers, TidalSettings::kDefaultDownloadAlbumCovers).toBool();
+  stream_url_method_ = static_cast<TidalSettings::StreamUrlMethod>(s.value(TidalSettings::kStreamUrl, static_cast<int>(TidalSettings::kDefaultStreamUrl)).toInt());
+  album_explicit_ = s.value(TidalSettings::kAlbumExplicit, TidalSettings::kDefaultAlbumExplicit).toBool();
+  remove_remastered_ = s.value(TidalSettings::kRemoveRemastered, TidalSettings::kDefaultRemoveRemastered).toBool();
+  show_search_album_quality_ = s.value(TidalSettings::kShowSearchAlbumQuality, TidalSettings::kDefaultShowSearchAlbumQuality).toBool();
   s.endGroup();
 
   oauth_->set_client_id(client_id_);
@@ -249,7 +308,9 @@ void TidalService::StartAuthorization(const QString &client_id) {
 
 }
 
-void TidalService::OAuthFinished(const bool success, const QString &error) {
+void TidalService::OAuthFinished(const bool success, const QString &error, const bool invalid_grant) {
+
+  Q_UNUSED(invalid_grant);
 
   if (success) {
     qLog(Debug) << "Tidal: Login successful" << "user id" << user_id();
@@ -265,8 +326,6 @@ void TidalService::OAuthFinished(const bool success, const QString &error) {
 
 void TidalService::AuthorizationUrlReceived(const QUrl &url) {
 
-  qLog(Debug) << "Tidal: Authorization URL Received" << url;
-
   oauth_->ExternalAuthorizationUrlReceived(url);
 
 }
@@ -274,6 +333,19 @@ void TidalService::AuthorizationUrlReceived(const QUrl &url) {
 void TidalService::ClearSession() {
 
   oauth_->ClearSession();
+
+}
+
+void TidalService::AccessTokenRejected(const QByteArray &authorization_header) {
+
+  // A request sent with the previous access token can be rejected after it was refreshed, the current access token is fine then.
+  if (authorization_header != oauth_->authorization_header()) return;
+
+  // The access token can expire before it is refreshed, for example while the system is suspended, so refresh it instead of clearing the session, which would lose the refresh token too.
+  // The session is cleared when refreshing fails because the refresh token is no longer valid.
+  if (!oauth_->RefreshAccessToken()) {
+    oauth_->ClearSession();
+  }
 
 }
 
@@ -285,6 +357,7 @@ void TidalService::GetArtists() {
     return;
   }
 
+  ResetArtistsRequest();
   artists_request_.reset(new TidalRequest(this, url_handler_, network_, TidalBaseRequest::Type::FavouriteArtists, this));
   QObject::connect(&*artists_request_, &TidalRequest::Results, this, &TidalService::ArtistsResultsReceived);
   QObject::connect(&*artists_request_, &TidalRequest::UpdateStatus, this, &TidalService::ArtistsUpdateStatusReceived);
@@ -297,7 +370,12 @@ void TidalService::GetArtists() {
 
 void TidalService::ResetArtistsRequest() {
 
-  artists_request_.reset();
+  // The request is deleted later, it's disconnected first, so a reply which finishes before it's deleted can't report its results, and reset the next request.
+  if (artists_request_) {
+    QObject::disconnect(&*artists_request_, nullptr, this, nullptr);
+    QObject::disconnect(this, nullptr, &*artists_request_, nullptr);
+    artists_request_.reset();
+  }
 
 }
 
@@ -327,6 +405,7 @@ void TidalService::GetAlbums() {
     return;
   }
 
+  ResetAlbumsRequest();
   albums_request_.reset(new TidalRequest(this, url_handler_, network_, TidalBaseRequest::Type::FavouriteAlbums, this));
   QObject::connect(&*albums_request_, &TidalRequest::Results, this, &TidalService::AlbumsResultsReceived);
   QObject::connect(&*albums_request_, &TidalRequest::UpdateStatus, this, &TidalService::AlbumsUpdateStatusReceived);
@@ -338,7 +417,12 @@ void TidalService::GetAlbums() {
 
 void TidalService::ResetAlbumsRequest() {
 
-  albums_request_.reset();
+  // The request is deleted later, it's disconnected first, so a reply which finishes before it's deleted can't report its results, and reset the next request.
+  if (albums_request_) {
+    QObject::disconnect(&*albums_request_, nullptr, this, nullptr);
+    QObject::disconnect(this, nullptr, &*albums_request_, nullptr);
+    albums_request_.reset();
+  }
 
 }
 
@@ -368,6 +452,7 @@ void TidalService::GetSongs() {
     return;
   }
 
+  ResetSongsRequest();
   songs_request_.reset(new TidalRequest(this, url_handler_, network_, TidalBaseRequest::Type::FavouriteSongs, this));
   QObject::connect(&*songs_request_, &TidalRequest::Results, this, &TidalService::SongsResultsReceived);
   QObject::connect(&*songs_request_, &TidalRequest::UpdateStatus, this, &TidalService::SongsUpdateStatusReceived);
@@ -379,7 +464,12 @@ void TidalService::GetSongs() {
 
 void TidalService::ResetSongsRequest() {
 
-  songs_request_.reset();
+  // The request is deleted later, it's disconnected first, so a reply which finishes before it's deleted can't report its results, and reset the next request.
+  if (songs_request_) {
+    QObject::disconnect(&*songs_request_, nullptr, this, nullptr);
+    QObject::disconnect(this, nullptr, &*songs_request_, nullptr);
+    songs_request_.reset();
+  }
 
 }
 
@@ -455,8 +545,13 @@ void TidalService::SendSearch() {
       return;
   }
 
+  // The previous search request is deleted later, so disconnect it, otherwise its results can still arrive and end the new search.
+  if (search_request_) {
+    QObject::disconnect(&*search_request_, nullptr, this, nullptr);
+  }
   search_request_.reset(new TidalRequest(this, url_handler_, network_, query_type, this));
   QObject::connect(&*search_request_, &TidalRequest::Results, this, &TidalService::SearchResultsReceived);
+  QObject::connect(&*search_request_, &TidalRequest::SongsAvailable, this, &TidalService::SearchSongsAvailable);
   QObject::connect(&*search_request_, &TidalRequest::UpdateStatus, this, &TidalService::SearchUpdateStatus);
   QObject::connect(&*search_request_, &TidalRequest::UpdateProgress, this, &TidalService::SearchUpdateProgress);
 
@@ -468,7 +563,10 @@ void TidalService::SendSearch() {
 void TidalService::SearchResultsReceived(const int id, const SongMap &songs, const QString &error) {
 
   Q_EMIT SearchResults(id, songs, error);
-  search_request_.reset();
+  // Only the current search request is finished, not one started after these results.
+  if (id == search_id_) {
+    search_request_.reset();
+  }
 
 }
 

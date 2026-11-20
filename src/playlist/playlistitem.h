@@ -24,9 +24,6 @@
 
 #include "config.h"
 
-#include <memory>
-
-#include <QFuture>
 #include <QMetaType>
 #include <QList>
 #include <QMap>
@@ -36,24 +33,29 @@
 #include <QString>
 #include <QUrl>
 #include <QColor>
+#include <QUuid>
 
 #include "includes/shared_ptr.h"
 #include "core/song.h"
+#include "playlistitemsavedata.h"
 
 class QAction;
 
 class SqlQuery;
 class SqlRow;
 
-using std::enable_shared_from_this;
-
-class PlaylistItem : public enable_shared_from_this<PlaylistItem> {
+class PlaylistItem {
  public:
-  explicit PlaylistItem(const Song::Source source, const QUuid &uuid = QUuid());
+  explicit PlaylistItem(const Song::Source source, const QUuid &uuid = QUuid(), const bool signal = false);
   virtual ~PlaylistItem();
 
   static SharedPtr<PlaylistItem> NewFromSource(const Song::Source source, const QUuid &uuid = QUuid());
-  static SharedPtr<PlaylistItem> NewFromSong(const Song &song);
+  static SharedPtr<PlaylistItem> NewFromSong(const Song &song, bool signal = false);
+
+  // Creates a new item with the same metadata and a new UUID, for inserting into another playlist, or again into the same playlist.
+  // Items must not be shared between playlists or rows, since the playlist keys them by UUID and pointer.
+  // Like restoring the item from the database, playlist specific state such as stream metadata, colors and skipping is not copied.
+  SharedPtr<PlaylistItem> Copy() const;
 
   enum class Option {
     Default = 0x00,
@@ -69,6 +71,8 @@ class PlaylistItem : public enable_shared_from_this<PlaylistItem> {
   QUuid uuid() const { return uuid_; }
   void set_uuid(const QUuid &uuid) { uuid_ = uuid; }
   bool uuid_generated() const { return uuid_generated_; }
+  bool signal() const { return signal_; }
+  void set_signal(const bool signal) { signal_ = signal; }
 
   virtual Song::Source source() const { return source_; }
   virtual Options options() const { return Option::Default; }
@@ -92,9 +96,14 @@ class PlaylistItem : public enable_shared_from_this<PlaylistItem> {
   virtual void SetArtManual(const QUrl &cover_url) = 0;
 
   virtual bool InitFromQuery(const SqlRow &query) = 0;
-  void BindToQuery(SqlQuery *query) const;
-  virtual Song Reload() { return Song(); }
-  QFuture<Song> BackgroundReload();
+
+  // Must be called on the thread that owns this item; see PlaylistItemSaveData.
+  PlaylistItemSaveData CreateSaveData() const;
+
+  // Identifies the most recent edit made to this item through the playlist (e.g. inline tag editing).
+  // A caller starting an asynchronous write/reload round trip should capture the value returned by BumpSaveGeneration() and compare it against save_generation() once the round trip completes: a mismatch means a newer edit has since superseded it, so the (now stale) result must not be applied.
+  quint64 save_generation() const { return save_generation_; }
+  quint64 BumpSaveGeneration() { return ++save_generation_; }
 
   // Background colors.
   void SetBackgroundColor(const short priority, const QColor &color);
@@ -120,13 +129,15 @@ class PlaylistItem : public enable_shared_from_this<PlaylistItem> {
   Song::Source source_;
   QUuid uuid_;
   bool uuid_generated_;
+  bool signal_;
   bool should_skip_;
+  quint64 save_generation_;
 
   enum class DatabaseColumn {
     CollectionId
   };
 
-  virtual QVariant DatabaseValue(const DatabaseColumn database_column) const { Q_UNUSED(database_column); return QVariant(QString()); }
+  virtual QVariant DatabaseValue(DatabaseColumn database_column) const { Q_UNUSED(database_column); return QVariant(QString()); }
   virtual Song DatabaseSongMetadata() const { return Song(); }
 
   Song stream_song_;

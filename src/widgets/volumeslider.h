@@ -6,7 +6,7 @@
    email                : markey@web.de
    copyright            : (C) 2005 by Gábor Lehel
    email                : illissius@gmail.com
-   copyright            : (C) 2018-2023 by Jonas Kvinge
+   copyright            : (C) 2018-2026 by Jonas Kvinge
    email                : jonas@jkvinge.net
 ***************************************************************************/
 
@@ -26,6 +26,7 @@
 #include <QObject>
 #include <QList>
 #include <QPixmap>
+#include <QImage>
 #include <QPalette>
 #include <QColor>
 
@@ -46,12 +47,13 @@ class VolumeSlider : public SliderSlider {
   explicit VolumeSlider(QWidget *parent, uint max = 0);
   void SetEnabled(const bool enabled);
   void HandleWheel(const int delta);
+  void SetMuted(const bool muted);
 
  protected:
   void enterEvent(QEnterEvent *e) override;
   void leaveEvent(QEvent *e) override;
   void paintEvent(QPaintEvent *e) override;
-  virtual void paletteChange(const QPalette &palette);
+  void changeEvent(QEvent *e) override;
   void slideEvent(QMouseEvent *e) override;
   void contextMenuEvent(QContextMenuEvent *e) override;
   void mousePressEvent(QMouseEvent *e) override;
@@ -70,11 +72,17 @@ class VolumeSlider : public SliderSlider {
   VolumeSlider(const VolumeSlider&);
   VolumeSlider &operator=(const VolumeSlider&);
 
-  void generateGradient();
-  QPixmap drawVolumePixmap() const;
+  // The start and the end of the volume track in the widget, the artwork is scaled to the widget width.
+  int trackLeft() const;
+  int trackRight() const;
+
+  void generateGradient(const int pixmap_width);
+  QPixmap drawVolumePixmap(const int pixmap_width) const;
   void drawVolumeSliderHandle();
 
   int wheel_accumulator_;
+
+  bool muted_;
 
   bool anim_enter_;
   int anim_count_;
@@ -82,6 +90,8 @@ class VolumeSlider : public SliderSlider {
 
   QPixmap pixmap_inset_;
   QPixmap pixmap_gradient_;
+  // The mask for the gradient at the native artwork size, it's only loaded once, since the gradient is generated again when the widget is resized.
+  const QImage gradient_mask_;
 
   QColor previous_theme_text_color_;
   QColor previous_theme_highlight_color_;

@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -37,6 +37,7 @@
 
 #include "cddalister.h"
 #include "core/logging.h"
+#include "utilities/cddautils.h"
 
 using namespace Qt::Literals::StringLiterals;
 
@@ -55,6 +56,7 @@ QVariantList CDDALister::DeviceIcons(const QString &id) {
 QString CDDALister::DeviceManufacturer(const QString &id) {
 
   CdIo_t *cdio = cdio_open(id.toLocal8Bit().constData(), DRIVER_DEVICE);
+  if (!cdio) return QString();
   cdio_hwinfo_t cd_info;
   if (cdio_get_hwinfo(cdio, &cd_info)) {
     cdio_destroy(cdio);
@@ -68,6 +70,7 @@ QString CDDALister::DeviceManufacturer(const QString &id) {
 QString CDDALister::DeviceModel(const QString &id) {
 
   CdIo_t *cdio = cdio_open(id.toLocal8Bit().constData(), DRIVER_DEVICE);
+  if (!cdio) return QString();
   cdio_hwinfo_t cd_info;
   if (cdio_get_hwinfo(cdio, &cd_info)) {
     cdio_destroy(cdio);
@@ -102,6 +105,7 @@ QVariantMap CDDALister::DeviceHardwareInfo(const QString &id) {
 QString CDDALister::MakeFriendlyName(const QString &id) {
 
   CdIo_t *cdio = cdio_open(id.toLocal8Bit().constData(), DRIVER_DEVICE);
+  if (!cdio) return QString();
   cdio_hwinfo_t cd_info;
   if (cdio_get_hwinfo(cdio, &cd_info)) {
     const QString friendly_name = QString::fromUtf8(cd_info.psz_model).trimmed();
@@ -114,7 +118,7 @@ QString CDDALister::MakeFriendlyName(const QString &id) {
 }
 
 QList<QUrl> CDDALister::MakeDeviceUrls(const QString &id) {
-  return QList<QUrl>() << QUrl(u"cdda://"_s + id);
+  return QList<QUrl>() << Utilities::CDDAUrlFromDevice(id);
 }
 
 void CDDALister::UnmountDevice(const QString &id) {
@@ -138,8 +142,9 @@ bool CDDALister::Init() {
     qLog(Debug) << "No CD devices found";
     return false;
   }
-  for (; *devices != nullptr; ++devices) {
-    QString device = QString::fromUtf8(*devices);
+
+  for (char **device_ptr = devices; *device_ptr != nullptr; ++device_ptr) {
+    QString device = QString::fromUtf8(*device_ptr);
     QFileInfo device_info(device);
     if (device_info.isSymLink()) {
       device = device_info.symLinkTarget();
@@ -155,6 +160,8 @@ bool CDDALister::Init() {
       Q_EMIT DeviceAdded(device);
     }
   }
+
+  cdio_free_device_list(devices);
 
   return true;
 

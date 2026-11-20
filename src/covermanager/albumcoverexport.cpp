@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -34,12 +34,9 @@
 #include "ui_albumcoverexport.h"
 
 #include "core/settings.h"
+#include "constants/albumcoverexportsettings.h"
 
 using namespace Qt::Literals::StringLiterals;
-
-namespace {
-constexpr char kSettingsGroup[] = "AlbumCoverExport";
-}
 
 AlbumCoverExport::AlbumCoverExport(QWidget *parent) : QDialog(parent), ui_(new Ui_AlbumCoverExport) {
 
@@ -58,18 +55,29 @@ AlbumCoverExport::~AlbumCoverExport() { delete ui_; }
 AlbumCoverExport::DialogResult AlbumCoverExport::Exec() {
 
   Settings s;
-  s.beginGroup(kSettingsGroup);
+  s.beginGroup(AlbumCoverExportSettings::kSettingsGroup);
 
   // Restore last accepted settings
-  ui_->fileName->setText(s.value("fileName", u"cover"_s).toString());
-  ui_->doNotOverwrite->setChecked(static_cast<OverwriteMode>(s.value("overwrite", static_cast<int>(OverwriteMode::None)).toInt()) == OverwriteMode::None);
-  ui_->overwriteAll->setChecked(static_cast<OverwriteMode>(s.value("overwrite", static_cast<int>(OverwriteMode::All)).toInt()) == OverwriteMode::All);
-  ui_->overwriteSmaller->setChecked(static_cast<OverwriteMode>(s.value("overwrite", static_cast<int>(OverwriteMode::Smaller)).toInt()) == OverwriteMode::Smaller);
-  ui_->forceSize->setChecked(s.value("forceSize", false).toBool());
-  ui_->width->setText(s.value("width", ""_L1).toString());
-  ui_->height->setText(s.value("height", ""_L1).toString());
-  ui_->export_downloaded->setChecked(s.value("export_downloaded", true).toBool());
-  ui_->export_embedded->setChecked(s.value("export_embedded", false).toBool());
+  ui_->fileName->setText(s.value(AlbumCoverExportSettings::kFileName, u"cover"_s).toString());
+  // Read the setting once, with one default, otherwise all the buttons are checked when it's not set, and the last one wins.
+  const OverwriteMode saved_overwrite_mode = static_cast<OverwriteMode>(s.value(AlbumCoverExportSettings::kOverwrite, static_cast<int>(OverwriteMode::None)).toInt());
+  switch (saved_overwrite_mode) {
+    case OverwriteMode::All:
+      ui_->overwriteAll->setChecked(true);
+      break;
+    case OverwriteMode::Smaller:
+      ui_->overwriteSmaller->setChecked(true);
+      break;
+    case OverwriteMode::None:
+    default:
+      ui_->doNotOverwrite->setChecked(true);
+      break;
+  }
+  ui_->forceSize->setChecked(s.value(AlbumCoverExportSettings::kForceSize, false).toBool());
+  ui_->width->setText(s.value(AlbumCoverExportSettings::kWidth, ""_L1).toString());
+  ui_->height->setText(s.value(AlbumCoverExportSettings::kHeight, ""_L1).toString());
+  ui_->export_downloaded->setChecked(s.value(AlbumCoverExportSettings::kExportDownloaded, true).toBool());
+  ui_->export_embedded->setChecked(s.value(AlbumCoverExportSettings::kExportEmbedded, false).toBool());
 
   ForceSizeToggled(ui_->forceSize->checkState());
 
@@ -86,13 +94,13 @@ AlbumCoverExport::DialogResult AlbumCoverExport::Exec() {
     QString width = ui_->width->text();
     QString height = ui_->height->text();
 
-    s.setValue("fileName", fileName);
-    s.setValue("overwrite", static_cast<int>(overwrite_mode));
-    s.setValue("forceSize", forceSize);
-    s.setValue("width", width);
-    s.setValue("height", height);
-    s.setValue("export_downloaded", ui_->export_downloaded->isChecked());
-    s.setValue("export_embedded", ui_->export_embedded->isChecked());
+    s.setValue(AlbumCoverExportSettings::kFileName, fileName);
+    s.setValue(AlbumCoverExportSettings::kOverwrite, static_cast<int>(overwrite_mode));
+    s.setValue(AlbumCoverExportSettings::kForceSize, forceSize);
+    s.setValue(AlbumCoverExportSettings::kWidth, width);
+    s.setValue(AlbumCoverExportSettings::kHeight, height);
+    s.setValue(AlbumCoverExportSettings::kExportDownloaded, ui_->export_downloaded->isChecked());
+    s.setValue(AlbumCoverExportSettings::kExportEmbedded, ui_->export_embedded->isChecked());
 
     result.filename_ = fileName;
     result.overwrite_ = overwrite_mode;

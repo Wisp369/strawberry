@@ -31,7 +31,7 @@
       <li>Advanced audio output and device configuration for bit-perfect playback on Linux</li>
       <li>Edit tags on audio files</li>
       <li>Automatically retrieve tags from MusicBrainz</li>
-      <li>Album cover art from Last.fm, Musicbrainz, Discogs, Musixmatch, Deezer, Tidal, Qobuz and Spotify</li>
+      <li>Album cover art from Last.fm, Musicbrainz, Discogs, Deezer, Tidal, Qobuz and Spotify</li>
       <li>Lyrics from multiple sources</li>
       <li>Audio analyzer and equalizer</li>
       <li>Transfer music to mass-storage USB players, MTP compatible devices and iPod Nano/Classic</li>
@@ -52,6 +52,18 @@
   </screenshots>
   <update_contact>eclipseo@fedoraproject.org</update_contact>
     <releases>
+        <release version="1.2.31" date="2026-10-03"/>
+        <release version="1.2.30" date="2026-09-10"/>
+        <release version="1.2.29" date="2026-09-07"/>
+        <release version="1.2.28" date="2026-08-26"/>
+        <release version="1.2.27" date="2026-08-11"/>
+        <release version="1.2.26" date="2026-07-30"/>
+        <release version="1.2.25" date="2026-07-25"/>
+        <release version="1.2.24" date="2026-07-16"/>
+        <release version="1.2.23" date="2026-07-09"/>
+        <release version="1.2.22" date="2026-07-05"/>
+        <release version="1.2.21" date="2026-06-27"/>
+        <release version="1.2.20" date="2026-06-21"/>
         <release version="1.2.19" date="2026-04-17"/>
         <release version="1.2.18" date="2026-02-01"/>
         <release version="1.2.17" date="2026-01-18"/>

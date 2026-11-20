@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -29,6 +29,7 @@
 #include <QItemSelectionModel>
 #include <QList>
 #include <QMap>
+#include <QSet>
 #include <QString>
 #include <QUrl>
 
@@ -94,6 +95,10 @@ class PlaylistManager : public PlaylistManagerInterface {
   PlaylistParser *parser() const override { return parser_; }
   PlaylistContainer *playlist_container() const override { return playlist_container_; }
 
+  // Saves the changes of the playlists waiting to be saved, before the playlist backend exits.
+  // Playlists still being restored are saved when they are restored, PendingPlaylistsSaved() is emitted when all playlists are saved.
+  void SavePendingPlaylistsAsync();
+
  public Q_SLOTS:
   void New(const QString &name, const SongList &songs = SongList(), const QString &special_type = QString()) override;
   void Load(const QString &filename) override;
@@ -124,8 +129,8 @@ class PlaylistManager : public PlaylistManagerInterface {
 
   void SongChangeRequestProcessed(const QUrl &url, const bool valid) override;
 
-  void InsertUrls(const int id, const QList<QUrl> &urls, const int pos = -1, const bool play_now = false, const bool enqueue = false);
-  void InsertSongs(const int id, const SongList &songs, const int pos = -1, const bool play_now = false, const bool enqueue = false);
+  void InsertUrls(const int id, const QList<QUrl> &urls, const int pos = -1, const bool play_now = false, const bool enqueue = false, const bool signal = false);
+  void InsertSongs(const int id, const SongList &songs, const int pos = -1, const bool play_now = false, const bool enqueue = false, const bool signal = false);
   // Removes items with given indices from the playlist. This operation is not undoable.
   void RemoveItemsWithoutUndo(const int id, const QList<int> &indices);
   // Remove the current playing song
@@ -144,15 +149,34 @@ class PlaylistManager : public PlaylistManagerInterface {
   void SetActivePaused() override;
   void SetActiveStopped() override;
 
+ Q_SIGNALS:
+  void PendingPlaylistsSaved();
+
  private Q_SLOTS:
   void OneOfPlaylistsChanged();
+  void OneOfPlaylistsQueueChanged();
   void UpdateSummaryText();
   void UpdateCollectionSongs(const SongList &songs);
   void ItemsLoadedForSavePlaylist(const QString &playlist_name, const SongList &songs, const QString &filename, const PlaylistSettings::PathType path_type);
-  void PlaylistLoaded();
+  void PlaylistLoadingFinished(Playlist *playlist);
+  void ClosedPlaylistSaved(const int id, const quint64 sequence);
 
  private:
   Playlist *AddPlaylist(const int id, const QString &name, const QString &special_type, const QString &ui_path, const bool favorite);
+  // Closes the playlist, and removes it when delete_playlist is true or it's not a favorite, otherwise its pending changes are saved.
+  bool ClosePlaylist(const int id, const bool delete_playlist);
+  // Connects the playlist to the playlist manager, and adds it to the open playlists.
+  void RegisterPlaylist(Playlist *playlist, const int id, const QString &name, const bool favorite);
+  // Disconnects the connections made by RegisterPlaylist(), the other connections, like saving the pending changes when exiting, are kept.
+  void UnregisterPlaylist(Playlist *playlist);
+  // Keeps a closed favorite playlist until its pending changes are saved, after it's restored when it's still restoring.
+  void KeepClosedPlaylistUntilSaved(const int id, Playlist *playlist);
+  void SaveClosedPlaylist(const int id, Playlist *playlist);
+  // Deletes the kept closed playlist without saving it, when it's removed.
+  void DeleteClosedPlaylist(const int id);
+  // Shows the file dialog for saving a playlist, and returns the file name, or an empty string if it was cancelled.
+  QString GetSaveFileName(const QString &filename, const QString &filters, QString *selected_filter) const;
+  void PendingPlaylistSaved(Playlist *playlist);
 
  private:
   struct Data {
@@ -176,9 +200,27 @@ class PlaylistManager : public PlaylistManagerInterface {
   // key = id
   QMap<int, Data> playlists_;
 
+  // Playlists being restored when saving the pending changes when exiting.
+  QSet<Playlist*> playlists_restoring_;
+
+  // Playlists being restored at startup, AllPlaylistsLoaded() is emitted when they are all done.
+  QSet<Playlist*> playlists_loading_;
+
   int current_;
   int active_;
-  int playlists_loading_;
+
+  // Closed favorite playlists, kept until their pending changes are saved, they are used again when they are opened before that.
+  struct ClosedPlaylist {
+    Playlist *playlist;
+    // The sequence of the save notification, 0 while the playlist is restoring.
+    quint64 save_sequence;
+    // The save generation of the playlist when the save notification was queued.
+    quint64 save_generation;
+    // The connection saving the playlist when it's restored, disconnected when it's opened again or removed before that.
+    QMetaObject::Connection restore_done_connection;
+  };
+  QMap<int, ClosedPlaylist> closed_playlists_;
+  quint64 save_sequence_;
 };
 
 #endif  // PLAYLISTMANAGER_H

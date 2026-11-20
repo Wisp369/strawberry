@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -46,7 +46,7 @@ class AlbumCoverExport : public QDialog {
   };
 
   struct DialogResult {
-    DialogResult() : cancelled_(false), export_downloaded_(false), export_embedded_(false), forcesize_(false), width_(0), height_(0) {}
+    DialogResult() : cancelled_(false), export_downloaded_(false), export_embedded_(false), overwrite_(OverwriteMode::None), forcesize_(false), width_(0), height_(0) {}
     bool cancelled_;
 
     bool export_downloaded_;

@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2018-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -22,6 +22,9 @@
 #include <QtGlobal>
 #include <QByteArray>
 #include <QString>
+#include <QIODevice>
+#include <QFile>
+#include <QSysInfo>
 #include <QSettings>
 
 #include "envutils.h"
@@ -31,16 +34,47 @@ using namespace Qt::Literals::StringLiterals;
 namespace Utilities {
 
 QString GetEnv(const QString &key) {
+
+#ifdef Q_OS_WIN32
+  // Read the environment with the wide character API, so characters outside the ANSI code page are kept.
+  return qEnvironmentVariable(key.toLocal8Bit().constData());
+#else
+  // qEnvironmentVariable() normalizes the value on macOS, so it would not return the value as it was set.
   const QByteArray key_data = key.toLocal8Bit();
   return QString::fromLocal8Bit(qgetenv(key_data.constData()));
+#endif
+
 }
 
 void SetEnv(const char *key, const QString &value) {
 
 #ifdef Q_OS_WIN32
-  _putenv(QStringLiteral("%1=%2").arg(QLatin1String(key), value).toLocal8Bit().constData());
+  // Set the environment with the wide character API, since the ANSI code page can't represent all characters, for example in user names in paths.
+  // GLib and GStreamer read the environment with the wide character API.
+  const QString env = QStringLiteral("%1=%2").arg(QLatin1String(key), value);
+  _wputenv(reinterpret_cast<const wchar_t*>(env.utf16()));
 #else
   setenv(key, value.toLocal8Bit().constData(), 1);
+#endif
+
+}
+
+QString OSName() {
+
+#if defined(Q_OS_MACOS)
+  return u"macOS"_s;
+#elif defined(Q_OS_WIN)
+  return u"Windows"_s;
+#elif defined(Q_OS_FREEBSD)
+  return u"FreeBSD"_s;
+#elif defined(Q_OS_OPENBSD)
+  return u"OpenBSD"_s;
+#elif defined(Q_OS_NETBSD)
+  return u"NetBSD"_s;
+#elif defined(Q_OS_LINUX)
+  return u"Linux"_s;
+#else
+  return QSysInfo::kernelType();
 #endif
 
 }
@@ -69,6 +103,28 @@ QString DesktopEnvironment() {
   else if (session == "xfce"_L1)     return u"XFCE"_s;
 
   return u"Unknown"_s;
+
+}
+
+bool IsWSL() {
+
+#ifdef Q_OS_LINUX
+  // The Windows Subsystem for Linux exposes the Windows kernel version, which contains "microsoft" / "WSL".
+  QFile osrelease(u"/proc/sys/kernel/osrelease"_s);
+  if (osrelease.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    const QString contents = QString::fromLatin1(osrelease.readAll()).toLower();
+    osrelease.close();
+    if (contents.contains("microsoft"_L1, Qt::CaseInsensitive) || contents.contains("wsl"_L1, Qt::CaseInsensitive)) {
+      return true;
+    }
+  }
+
+  if (!qEnvironmentVariableIsEmpty("WSL_DISTRO_NAME") || !qEnvironmentVariableIsEmpty("WSL_INTEROP")) {
+    return true;
+  }
+#endif
+
+  return false;
 
 }
 

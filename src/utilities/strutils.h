@@ -1,7 +1,7 @@
 /*
  * Strawberry Music Player
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -21,8 +21,10 @@
 #ifndef STRUTILS_H
 #define STRUTILS_H
 
+#include <QByteArray>
 #include <QString>
 #include <QStringList>
+#include <QUrl>
 #include <QMetaObject>
 
 #include "core/song.h"
@@ -49,7 +51,17 @@ QStringList Updateify(const QStringList &list);
 QString ReplaceMessage(const QString &message, const Song &song, const QString &newline, const bool html_escaped = false);
 QString ReplaceVariable(const QString &variable, const Song &song, const QString &newline, const bool html_escaped = false);
 
-QString StringListToHTML(const QStringList &errors);
+QString StringListToHTML(const QStringList &string_list);
+
+// A URL without its user info and query, which can contain credentials, for example an access token in a stream URL.
+QString UrlForLog(const QUrl &url);
+QString UrlForLog(const QByteArray &url);
+
+// Text with the URLs in it without their user info and query, for example an error message from GStreamer.
+QString RedactUrls(const QString &text);
+
+// Text with the given URL in it without its user info and query, also when the query has spaces, for example the error string of a network reply, then also with other URLs redacted.
+QString RedactUrls(const QString &text, const QUrl &url);
 
 }  // namespace Utilities
 

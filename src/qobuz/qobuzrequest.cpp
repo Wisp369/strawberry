@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2019-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -26,10 +26,13 @@
 #include <QByteArrayList>
 #include <QString>
 #include <QUrl>
+#include <QDateTime>
+#include <QTimeZone>
 #include <QImage>
 #include <QImageReader>
 #include <QNetworkRequest>
 #include <QNetworkReply>
+#include <QSslError>
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QJsonValue>
@@ -42,6 +45,7 @@
 #include "core/networkaccessmanager.h"
 #include "constants/timeconstants.h"
 #include "utilities/imageutils.h"
+#include "utilities/strutils.h"
 #include "utilities/coverutils.h"
 #include "qobuzservice.h"
 #include "qobuzurlhandler.h"
@@ -223,7 +227,6 @@ void QobuzRequest::FlushArtistsRequests() {
       reply = CreateRequest(u"artist/search"_s, params);
     }
     if (!reply) continue;
-    replies_ << reply;
     QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, request]() { ArtistsReplyReceived(reply, request.limit, request.offset); });
 
     ++artists_requests_active_;
@@ -275,7 +278,6 @@ void QobuzRequest::FlushAlbumsRequests() {
       reply = CreateRequest(u"album/search"_s, params);
     }
     if (!reply) continue;
-    replies_ << reply;
     QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, request]() { AlbumsReplyReceived(reply, request.limit, request.offset); });
 
     ++albums_requests_active_;
@@ -327,7 +329,6 @@ void QobuzRequest::FlushSongsRequests() {
       reply = CreateRequest(u"track/search"_s, params);
     }
     if (!reply) continue;
-    replies_ << reply;
     QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, request]() { SongsReplyReceived(reply, request.limit, request.offset); });
 
     ++songs_requests_active_;
@@ -507,7 +508,8 @@ void QobuzRequest::ArtistsFinishCheck(const int limit, const int offset, const i
 
   if (finished_) return;
 
-  if ((limit == 0 || limit > artists_received) && artists_received_ < artists_total_) {
+  // A page without items doesn't move the offset, so the same page would be requested again, maybe forever, the total can count items which are not returned.
+  if (artists_received > 0 && (limit == 0 || limit > artists_received) && artists_received_ < artists_total_) {
     int offset_next = offset + artists_received;
     if (offset_next > 0 && offset_next < artists_total_) {
       if (query_type_ == Type::FavouriteArtists) AddArtistsRequest(offset_next);
@@ -569,7 +571,6 @@ void QobuzRequest::FlushArtistAlbumsRequests() {
     if (request.offset > 0) params << Param(u"offset"_s, QString::number(request.offset));
     QNetworkReply *reply = CreateRequest(u"artist/get"_s, params);
     QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, request]() { ArtistAlbumsReplyReceived(reply, request.artist, request.offset); });
-    replies_ << reply;
 
     ++artist_albums_requests_active_;
 
@@ -705,6 +706,29 @@ void QobuzRequest::AlbumsReceived(QNetworkReply *reply, const Artist &artist_req
       }
     }
 
+    if (obj_item.contains("released_at"_L1) && !obj_item["released_at"_L1].isNull()) {
+      const qint64 released_at = obj_item["released_at"_L1].toVariant().toLongLong();
+      album.year = QDateTime::fromSecsSinceEpoch(released_at, QTimeZone::utc()).date().year();
+    }
+
+    if (obj_item.contains("maximum_sampling_rate"_L1)) {
+      const double sampling_rate = obj_item["maximum_sampling_rate"_L1].toDouble();
+      if (sampling_rate > 0) {
+        album.samplerate = static_cast<int>(sampling_rate * 1000);
+      }
+    }
+
+    if (obj_item.contains("maximum_bit_depth"_L1)) {
+      const int bit_depth = obj_item["maximum_bit_depth"_L1].toInt();
+      if (bit_depth > 0) {
+        album.bitdepth = bit_depth;
+      }
+    }
+
+    if (obj_item.contains("version"_L1) && obj_item["version"_L1].isString()) {
+      album.version = obj_item["version"_L1].toString();
+    }
+
     if (album_songs_requests_pending_.contains(album.album_id)) continue;
 
     QJsonValue value_artist = obj_item["artist"_L1];
@@ -740,6 +764,8 @@ void QobuzRequest::AlbumsReceived(QNetworkReply *reply, const Artist &artist_req
   }
 
   if (query_type_ == Type::FavouriteAlbums || query_type_ == Type::SearchAlbums) {
+    // The total number of albums is in every reply, so set it here, otherwise the progress stays at 0.
+    albums_total_ = albums_total;
     albums_received_ += albums_received;
     Q_EMIT UpdateProgress(query_id_, GetProgress(albums_received_, albums_total_));
   }
@@ -750,7 +776,8 @@ void QobuzRequest::AlbumsFinishCheck(const Artist &artist, const int limit, cons
 
   if (finished_) return;
 
-  if (limit == 0 || limit > albums_received) {
+  // A page without items doesn't move the offset, so the same page would be requested again, maybe forever, the total can count items which are not returned.
+  if (albums_received > 0 && (limit == 0 || limit > albums_received)) {
     int offset_next = offset + albums_received;
     if (offset_next > 0 && offset_next < albums_total) {
       switch (query_type_) {
@@ -829,7 +856,6 @@ void QobuzRequest::FlushAlbumSongsRequests() {
     ParamList params = ParamList() << Param(u"album_id"_s, request.album.album_id);
     if (request.offset > 0) params << Param(u"offset"_s, QString::number(request.offset));
     QNetworkReply *reply = CreateRequest(u"album/get"_s, params);
-    replies_ << reply;
     QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, request]() { AlbumSongsReplyReceived(reply, request.artist, request.album, request.offset); });
 
     ++album_songs_requests_active_;
@@ -1000,13 +1026,21 @@ void QobuzRequest::SongsReceived(QNetworkReply *reply, const Artist &artist_requ
     songs << song;
   }
 
+  SongMap available_songs;
   for (Song song : std::as_const(songs)) {
     if (compilation) song.set_compilation_detected(true);
     if (!multidisc) song.set_disc(0);
     songs_.insert(song.song_id(), song);
+    available_songs.insert(song.song_id(), song);
+  }
+  if (!available_songs.isEmpty()) {
+    Q_EMIT SongsAvailable(query_id_, available_songs);
   }
 
-  if (query_type_ == Type::FavouriteSongs || query_type_ == Type::SearchSongs) {
+  // Replies for the songs of an album, like when fetching the albums of searched songs, have the total number of songs in the album, their progress is updated by album instead.
+  if ((query_type_ == Type::FavouriteSongs || query_type_ == Type::SearchSongs) && album_requested.album_id.isEmpty()) {
+    // The total number of songs is in every reply, so set it here, otherwise the progress stays at 0.
+    songs_total_ = songs_total;
     songs_received_ += songs_received;
     Q_EMIT UpdateProgress(query_id_, GetProgress(songs_received_, songs_total_));
   }
@@ -1017,7 +1051,8 @@ void QobuzRequest::SongsFinishCheck(const Artist &artist, const Album &album, co
 
   if (finished_) return;
 
-  if (limit == 0 || limit > songs_received) {
+  // A page without items doesn't move the offset, so the same page would be requested again, maybe forever, the total can count items which are not returned.
+  if (songs_received > 0 && (limit == 0 || limit > songs_received)) {
     int offset_next = offset + songs_received;
     if (offset_next > 0 && offset_next < songs_total) {
       switch (query_type_) {
@@ -1150,11 +1185,46 @@ void QobuzRequest::ParseSong(Song &song, const QJsonObject &json_obj, const Arti
         }
       }
     }
+
+    if (obj_album.contains("released_at"_L1) && !obj_album["released_at"_L1].isNull()) {
+      const qint64 released_at = obj_album["released_at"_L1].toVariant().toLongLong();
+      song_album.year = QDateTime::fromSecsSinceEpoch(released_at, QTimeZone::utc()).date().year();
+    }
+
+    if (obj_album.contains("maximum_sampling_rate"_L1)) {
+      const double sampling_rate = obj_album["maximum_sampling_rate"_L1].toDouble();
+      if (sampling_rate > 0) {
+        song_album.samplerate = static_cast<int>(sampling_rate * 1000);
+      }
+    }
+
+    if (obj_album.contains("maximum_bit_depth"_L1)) {
+      const int bit_depth = obj_album["maximum_bit_depth"_L1].toInt();
+      if (bit_depth > 0) {
+        song_album.bitdepth = bit_depth;
+      }
+    }
+
+    if (obj_album.contains("version"_L1) && obj_album["version"_L1].isString()) {
+      song_album.version = obj_album["version"_L1].toString();
+    }
   }
 
-  // Fall back to genre from the Album struct if not found in the track's album object
+  // Fall back to values from the Album struct if not found in the track's album object
   if (genre.isEmpty() && !album.genre.isEmpty()) {
     genre = album.genre;
+  }
+  if (song_album.year <= 0 && album.year > 0) {
+    song_album.year = album.year;
+  }
+  if (song_album.samplerate <= 0 && album.samplerate > 0) {
+    song_album.samplerate = album.samplerate;
+  }
+  if (song_album.bitdepth <= 0 && album.bitdepth > 0) {
+    song_album.bitdepth = album.bitdepth;
+  }
+  if (song_album.version.isEmpty() && !album.version.isEmpty()) {
+    song_album.version = album.version;
   }
 
   if (json_obj.contains("composer"_L1)) {
@@ -1218,6 +1288,17 @@ void QobuzRequest::ParseSong(Song &song, const QJsonObject &json_obj, const Arti
   song.set_composer(composer);
   song.set_comment(copyright);
   song.set_genre(genre);
+  if (song_album.year > 0) song.set_year(song_album.year);
+  // The album's highest quality is only for display, the stream quality depends on the format setting.
+  if (song_album.samplerate > 0) {
+    if (song_album.bitdepth > 0) {
+      song.set_album_quality(QStringLiteral("%1kHz/%2bit").arg(QString::number(song_album.samplerate / 1000.0, 'G', 5)).arg(song_album.bitdepth));
+    }
+    else {
+      song.set_album_quality(QStringLiteral("%1kHz").arg(QString::number(song_album.samplerate / 1000.0, 'G', 5)));
+    }
+  }
+  if (!song_album.version.isEmpty()) song.set_edition(song_album.version);
   song.set_directory_id(0);
   song.set_filetype(Song::FileType::Stream);
   song.set_filesize(0);
@@ -1296,6 +1377,13 @@ void QobuzRequest::FlushAlbumCoverRequests() {
   while (!album_cover_requests_queue_.isEmpty() && album_covers_requests_active_ < kMaxConcurrentAlbumCoverRequests) {
     const AlbumCoverRequest request = album_cover_requests_queue_.dequeue();
     QNetworkReply *reply = CreateGetRequest(request.url);
+    // Certificate errors for album covers are only warnings, they don't mean that songs are missing.
+    QObject::disconnect(reply, &QNetworkReply::sslErrors, this, &HttpBaseRequest::HandleSSLErrors);
+    QObject::connect(reply, &QNetworkReply::sslErrors, this, [](const QList<QSslError> &ssl_errors) {
+      for (const QSslError &ssl_error : ssl_errors) {
+        Warn(ssl_error.errorString());
+      }
+    });
     QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, request]() { AlbumCoverReceived(reply, request.url, request.filename); });
     ++album_covers_requests_active_;
   }
@@ -1328,13 +1416,13 @@ void QobuzRequest::AlbumCoverReceived(QNetworkReply *reply, const QUrl &cover_ur
   }
 
   if (reply->error() != QNetworkReply::NoError) {
-    Error(QStringLiteral("%1 (%2)").arg(reply->errorString()).arg(reply->error()));
+    Warn(QStringLiteral("%1 (%2)").arg(Utilities::RedactUrls(reply->errorString()), QString::number(reply->error())));
     if (album_covers_requests_sent_.contains(cover_url)) album_covers_requests_sent_.remove(cover_url);
     return;
   }
 
   if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
-    Error(QStringLiteral("Received HTTP code %1 for %2.").arg(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()).arg(cover_url.toString()));
+    Warn(QStringLiteral("Received HTTP code %1 for %2.").arg(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()).arg(cover_url.toString()));
     if (album_covers_requests_sent_.contains(cover_url)) album_covers_requests_sent_.remove(cover_url);
     return;
   }
@@ -1344,14 +1432,14 @@ void QobuzRequest::AlbumCoverReceived(QNetworkReply *reply, const QUrl &cover_ur
     mimetype = mimetype.left(mimetype.indexOf(u';'));
   }
   if (!ImageUtils::SupportedImageMimeTypes().contains(mimetype, Qt::CaseInsensitive) && !ImageUtils::SupportedImageFormats().contains(mimetype, Qt::CaseInsensitive)) {
-    Error(QStringLiteral("Unsupported mimetype for image reader %1 for %2").arg(mimetype, cover_url.toString()));
+    Warn(QStringLiteral("Unsupported mimetype for image reader %1 for %2").arg(mimetype, cover_url.toString()));
     if (album_covers_requests_sent_.contains(cover_url)) album_covers_requests_sent_.remove(cover_url);
     return;
   }
 
   const QByteArray data = reply->readAll();
   if (data.isEmpty()) {
-    Error(QStringLiteral("Received empty image data for %1").arg(cover_url.toString()));
+    Warn(QStringLiteral("Received empty image data for %1").arg(cover_url.toString()));
     if (album_covers_requests_sent_.contains(cover_url)) album_covers_requests_sent_.remove(cover_url);
     return;
   }
@@ -1373,13 +1461,13 @@ void QobuzRequest::AlbumCoverReceived(QNetworkReply *reply, const QUrl &cover_ur
       }
     }
     else {
-      Error(QStringLiteral("Error saving image data to %1").arg(filename));
+      Warn(QStringLiteral("Error saving image data to %1").arg(filename));
       if (album_covers_requests_sent_.contains(cover_url)) album_covers_requests_sent_.remove(cover_url);
     }
   }
   else {
     if (album_covers_requests_sent_.contains(cover_url)) album_covers_requests_sent_.remove(cover_url);
-    Error(QStringLiteral("Error decoding image data from %1").arg(cover_url.toString()));
+    Warn(QStringLiteral("Error decoding image data from %1").arg(cover_url.toString()));
   }
 
 }
@@ -1436,6 +1524,7 @@ void QobuzRequest::FinishCheck() {
 
 int QobuzRequest::GetProgress(const int count, const int total) {
 
+  if (total <= 0) return 0;
   return static_cast<int>((static_cast<float>(count) / static_cast<float>(total)) * 100.0F);
 
 }
@@ -1453,7 +1542,7 @@ void QobuzRequest::Error(const QString &error_message, const QVariant &debug_out
 
 void QobuzRequest::Warn(const QString &error_message, const QVariant &debug_output) {
 
-  qLog(Error) << "Qobuz:" << error_message;
+  qLog(Warning) << "Qobuz:" << error_message;
   if (debug_output.isValid()) {
     qLog(Debug) << debug_output;
   }

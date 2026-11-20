@@ -1,7 +1,7 @@
 /*
  * Strawberry Music Player
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -18,9 +18,13 @@
  *
  */
 
+#include <QByteArray>
 #include <QString>
+#include <QUrl>
 #include <QStringList>
 #include <QRegularExpression>
+#include <QRegularExpressionMatch>
+#include <QRegularExpressionMatchIterator>
 #include <QMetaObject>
 #include <QMetaEnum>
 
@@ -95,37 +99,44 @@ QStringList Updateify(const QStringList &list) {
 
 QString DecodeHtmlEntities(const QString &text) {
 
-  QString copy(text);
-  copy.replace("&amp;"_L1, "&"_L1)
-      .replace("&#38;"_L1, "&"_L1)
-      .replace("&quot;"_L1, "\""_L1)
-      .replace("&#34;"_L1, "\""_L1)
-      .replace("&apos;"_L1, "'"_L1)
-      .replace("&#39;"_L1, "'"_L1)
-      .replace("&lt;"_L1, "<"_L1)
-      .replace("&#60;"_L1, "<"_L1)
-      .replace("&gt;"_L1, ">"_L1)
-      .replace("&#62;"_L1, ">"_L1)
-      .replace("&#x27;"_L1, "'"_L1);
+  // Decode in one pass over the text, so the result of decoding an entity is not decoded again, e.g. "&amp;lt;" must become "&lt;", and "&#38;amp;" must become "&amp;".
+  static const QRegularExpression regex_entity(u"&(quot|#34|apos|#39|#x27|lt|#60|gt|#62|amp|#38);"_s);
 
-  return copy;
+  QString decoded;
+  decoded.reserve(text.size());
+  qsizetype last_end = 0;
+  for (QRegularExpressionMatchIterator it = regex_entity.globalMatch(text); it.hasNext();) {
+    const QRegularExpressionMatch match = it.next();
+    decoded.append(QStringView(text).mid(last_end, match.capturedStart() - last_end));
+    const QStringView entity = match.capturedView(1);
+    if (entity == "quot"_L1 || entity == "#34"_L1) decoded.append(u'"');
+    else if (entity == "apos"_L1 || entity == "#39"_L1 || entity == "#x27"_L1) decoded.append(u'\'');
+    else if (entity == "lt"_L1 || entity == "#60"_L1) decoded.append(u'<');
+    else if (entity == "gt"_L1 || entity == "#62"_L1) decoded.append(u'>');
+    else decoded.append(u'&');
+    last_end = match.capturedEnd();
+  }
+  decoded.append(QStringView(text).mid(last_end));
+
+  return decoded;
 
 }
 
 QString ReplaceMessage(const QString &message, const Song &song, const QString &newline, const bool html_escaped) {
 
   static const QRegularExpression variable_replacer(u"[%][a-z]+[%]"_s);
-  QString copy(message);
 
-  // Replace the first line
-  qint64 pos = 0;
-  QRegularExpressionMatch match;
-  for (match = variable_replacer.match(message, pos); match.hasMatch(); match = variable_replacer.match(message, pos)) {
-    pos = match.capturedStart();
-    QStringList captured = match.capturedTexts();
-    copy.replace(captured[0], ReplaceVariable(captured[0], song, newline, html_escaped));
-    pos += match.capturedLength();
+  // Build the result in one pass, so variables in the values themselves, for example a title containing "%album%", are not replaced.
+  QString copy;
+  qsizetype pos = 0;
+  QRegularExpressionMatchIterator match_iterator = variable_replacer.globalMatch(message);
+  while (match_iterator.hasNext()) {
+    const QRegularExpressionMatch match = match_iterator.next();
+    copy += message.mid(pos, match.capturedStart() - pos);
+    copy += ReplaceVariable(match.captured(0), song, newline, html_escaped);
+    pos = match.capturedEnd();
   }
+  copy += message.mid(pos);
 
   static const QRegularExpression regexp(u" - (>|$)"_s);
   qint64 index_of = copy.indexOf(regexp);
@@ -230,6 +241,88 @@ QString StringListToHTML(const QStringList &string_list) {
   }
 
   return html;
+
+}
+
+QString UrlForLog(const QUrl &url) {
+
+  return url.adjusted(QUrl::RemoveUserInfo | QUrl::RemoveQuery).toString();
+
+}
+
+QString UrlForLog(const QByteArray &url) {
+
+  // Local file URLs from the engine are not always encoded, and don't contain credentials.
+  if (url.startsWith("file:")) return QString::fromUtf8(url);
+
+  return UrlForLog(QUrl::fromEncoded(url));
+
+}
+
+QString RedactUrls(const QString &text) {
+
+  // A URL ends at whitespace or quotes, or where another URL follows after a separator.
+  static const QRegularExpression regex_url(u"[A-Za-z][A-Za-z0-9+.-]*://(?:(?![;,][A-Za-z][A-Za-z0-9+.-]*://)[^\\s\"'<>])*"_s);
+
+  QString result = text;
+  qsizetype offset = 0;
+  QRegularExpressionMatch match;
+  while ((match = regex_url.match(result, offset)).hasMatch()) {
+
+    QString url_text = match.captured();
+
+    // Punctuation at the end usually belongs to the text, not the URL.
+    while (!url_text.isEmpty() && u".,;:!?)]"_s.contains(url_text.back())) {
+      url_text.chop(1);
+    }
+
+    // Local file URLs don't contain credentials.
+    if (url_text.startsWith("file:"_L1, Qt::CaseInsensitive)) {
+      offset = match.capturedStart() + url_text.length();
+      continue;
+    }
+
+    QString redacted_url;
+    const QUrl url(url_text);
+    if (url.isValid()) {
+      redacted_url = UrlForLog(url);
+    }
+    else {
+      // Remove the query and user info from the text when it can't be parsed as a URL.
+      redacted_url = url_text;
+      const qsizetype query_start = redacted_url.indexOf(u'?');
+      if (query_start >= 0) redacted_url.truncate(query_start);
+      const qsizetype authority_start = redacted_url.indexOf("://"_L1) + 3;
+      const qsizetype path_start = redacted_url.indexOf(u'/', authority_start);
+      const qsizetype userinfo_end = redacted_url.lastIndexOf(u'@', path_start < 0 ? -1 : path_start);
+      if (userinfo_end >= authority_start) redacted_url.remove(authority_start, userinfo_end + 1 - authority_start);
+    }
+
+    result.replace(match.capturedStart(), url_text.length(), redacted_url);
+    offset = match.capturedStart() + redacted_url.length();
+
+  }
+
+  return result;
+
+}
+
+QString RedactUrls(const QString &text, const QUrl &url) {
+
+  QString result = text;
+
+  // Qt writes the URL decoded in the error string of a network reply, so a value in the query can have spaces, and the URL can't be found by looking for the end of it.
+  if (!url.isEmpty()) {
+    const QString redacted_url = UrlForLog(url);
+    const QStringList url_texts = QStringList() << url.toDisplayString() << url.toString() << url.toString(QUrl::FullyEncoded);
+    for (const QString &url_text : url_texts) {
+      if (!url_text.isEmpty() && url_text != redacted_url) {
+        result.replace(url_text, redacted_url);
+      }
+    }
+  }
+
+  return RedactUrls(result);
 
 }
 

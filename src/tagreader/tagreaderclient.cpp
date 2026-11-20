@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2019-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -45,6 +45,7 @@
 #include "tagreadersavecoverrequest.h"
 #include "tagreadersaveplaycountrequest.h"
 #include "tagreadersaveratingrequest.h"
+#include "tagreadersavelyricsrequest.h"
 #include "tagreaderreply.h"
 #include "tagreaderreadfilereply.h"
 #include "tagreaderreadstreamreply.h"
@@ -55,19 +56,20 @@
 using std::dynamic_pointer_cast;
 using namespace Qt::Literals::StringLiterals;
 
-TagReaderClient *TagReaderClient::sInstance = nullptr;
-
 TagReaderClient::TagReaderClient(QObject *parent)
     : QObject(parent),
       original_thread_(thread()),
       abort_(false),
+      exited_(false),
       processing_(false) {
 
   setObjectName(QLatin1String(QObject::metaObject()->className()));
 
-  if (!sInstance) {
-    sInstance = this;
-  }
+}
+
+void TagReaderClient::AbortReads() {
+
+  abort_ = true;
 
 }
 
@@ -83,6 +85,23 @@ void TagReaderClient::ExitAsync() {
 void TagReaderClient::Exit() {
 
   Q_ASSERT(QThread::currentThread() == thread());
+
+  // Write the requests queued after the requests were last processed, before moving to the original thread.
+  // exited_ is set under the same lock as the queue when it's empty, so the requests enqueued before are written here, and the requests after are written directly by EnqueueRequest(), in order.
+  for (;;) {
+    TagReaderRequestPtr request;
+    {
+      QMutexLocker l(&mutex_requests_);
+      if (requests_.isEmpty()) {
+        exited_ = true;
+        break;
+      }
+      request = requests_.dequeue();
+    }
+    if (IsWriteRequest(request)) {
+      ProcessRequest(request);
+    }
+  }
 
   moveToThread(original_thread_);
   Q_EMIT ExitFinished();
@@ -102,14 +121,34 @@ bool TagReaderClient::HaveRequests() const {
 
 void TagReaderClient::EnqueueRequest(TagReaderRequestPtr request) {
 
-  Q_ASSERT(QThread::currentThread() != thread());
+  Q_ASSERT(exited_ || QThread::currentThread() != thread());
 
+  // When exiting, the requests reading files are not processed, and their replies are not finished.
+  if (abort_.load() && !IsWriteRequest(request)) return;
+
+  // After exiting, the requests are no longer processed in the tagreader thread, so the requests writing to files are processed directly.
+  // For example when a write finished during exiting and the file is then read again, or written to again.
+  // exited_ is checked under the same lock as Exit() sets it, so a request is either enqueued and written by Exit(), or written directly after the queued requests were written.
+  bool process_directly = false;
   {
     QMutexLocker l(&mutex_requests_);
-    requests_.enqueue(request);
+    if (exited_.load()) {
+      process_directly = true;
+    }
+    else {
+      requests_.enqueue(request);
+    }
   }
 
-  if (!processing_.value()) {
+  if (process_directly) {
+    ProcessRequest(request);
+    return;
+  }
+
+  // Atomically claim the "processing" flag false → true.
+  // The thread that wins the transition is responsible for kicking off ProcessRequests; the others can rely on the in-flight processor draining the queue.
+  bool expected = false;
+  if (processing_.compare_exchange_strong(expected, true)) {
     ProcessRequestsAsync();
   }
 
@@ -129,7 +168,8 @@ TagReaderRequestPtr TagReaderClient::DequeueRequest() {
 
 void TagReaderClient::ProcessRequestsAsync() {
 
-  Q_ASSERT(QThread::currentThread() != thread());
+  // The request could have been enqueued just before exiting, then Exit() wrote it, and the tagreader moved to the thread calling this.
+  Q_ASSERT(exited_ || QThread::currentThread() != thread());
 
   QMetaObject::invokeMethod(this, &TagReaderClient::ProcessRequests, Qt::QueuedConnection);
 
@@ -139,35 +179,55 @@ void TagReaderClient::ProcessRequests() {
 
   Q_ASSERT(QThread::currentThread() == thread());
 
-  processing_ = true;
+  // processing_ was already set to true by the EnqueueRequest CAS that scheduled this invocation, so we own the flag here.
 
-  const QScopeGuard scopeguard_processing = qScopeGuard([this]() {
+  for (;;) {
+    while (HaveRequests()) {
+      TagReaderRequestPtr request = DequeueRequest();
+      // When exiting, only the requests writing to files are processed, the replies of the other requests are not finished.
+      if (abort_.load() && !IsWriteRequest(request)) continue;
+      ProcessRequest(request);
+    }
+
+    // Drop the flag, then re-check the queue to close the race where a producer enqueues *after* HaveRequests() returned false
+    // but *before* we released the flag — without this, that producer's CAS would fail (it'd see processing_=true) and the request would never be drained.
     processing_ = false;
-  });
+    if (!HaveRequests()) return;
 
-  while (HaveRequests()) {
-    if (abort_.value()) return;
-    ProcessRequest(DequeueRequest());
+    // Something arrived. Try to reclaim the flag; if a producer beat us to it, they will drive the next ProcessRequests invocation themselves.
+    bool expected = false;
+    if (!processing_.compare_exchange_strong(expected, true)) return;
   }
+
+}
+
+bool TagReaderClient::IsWriteRequest(TagReaderRequestPtr request) {
+
+  return dynamic_pointer_cast<TagReaderWriteFileRequest>(request) ||
+         dynamic_pointer_cast<TagReaderSaveCoverRequest>(request) ||
+         dynamic_pointer_cast<TagReaderSavePlaycountRequest>(request) ||
+         dynamic_pointer_cast<TagReaderSaveRatingRequest>(request) ||
+         dynamic_pointer_cast<TagReaderSaveLyricsRequest>(request);
 
 }
 
 void TagReaderClient::ProcessRequest(TagReaderRequestPtr request) {
 
-  Q_ASSERT(QThread::currentThread() == thread());
+  Q_ASSERT(exited_ || QThread::currentThread() == thread());
 
   TagReaderReplyPtr reply = request->reply;
 
   TagReaderResult result;
 
   if (TagReaderIsMediaFileRequestPtr is_media_file_request = dynamic_pointer_cast<TagReaderIsMediaFileRequest>(request)) {
+    const TagReaderFileLocks::Locker l(&file_locks_, is_media_file_request->filename, TagReaderFileLocks::Mode::Read);
     result = tagreader_.IsMediaFile(is_media_file_request->filename);
     if (result.error_code == TagReaderResult::ErrorCode::FileOpenError || result.error_code == TagReaderResult::ErrorCode::Unsupported) {
       result = gmereader_.IsMediaFile(is_media_file_request->filename);
     }
   }
   else if (TagReaderReadFileRequestPtr read_file_request = dynamic_pointer_cast<TagReaderReadFileRequest>(request)) {
-    Song song;
+    Song song = read_file_request->song;
     result = ReadFileBlocking(read_file_request->filename, &song);
     if (result.error_code == TagReaderResult::ErrorCode::FileOpenError || result.error_code == TagReaderResult::ErrorCode::Unsupported) {
       result = gmereader_.ReadFile(read_file_request->filename, &song);
@@ -190,7 +250,24 @@ void TagReaderClient::ProcessRequest(TagReaderRequestPtr request) {
   }
 #endif  // HAVE_STREAMTAGREADER
   else if (TagReaderWriteFileRequestPtr write_file_request = dynamic_pointer_cast<TagReaderWriteFileRequest>(request)) {
-    result = WriteFileBlocking(write_file_request->filename, write_file_request->song, write_file_request->save_tags_options, write_file_request->save_tag_cover_data, write_file_request->tag_id3v2_version);
+    if (write_file_request->update_song) {
+      // The file is read and written under the same lock as the other writes, so a write from another thread in between is not overwritten with the tags read before it.
+      const TagReaderFileLocks::Locker l(&file_locks_, write_file_request->filename, TagReaderFileLocks::Mode::Write);
+      // Read without the values of a song, so the tags which are not in the file are not written.
+      Song song;
+      result = tagreader_.ReadFile(write_file_request->filename, &song);
+      if (result.success()) {
+        if (write_file_request->update_song(&song)) {
+          result = tagreader_.WriteFile(write_file_request->filename, song, write_file_request->save_tags_options, write_file_request->save_tag_cover_data, write_file_request->tag_id3v2_version);
+        }
+        else {
+          result = TagReaderResult(TagReaderResult::ErrorCode::Unsupported);
+        }
+      }
+    }
+    else {
+      result = WriteFileBlocking(write_file_request->filename, write_file_request->song, write_file_request->save_tags_options, write_file_request->save_tag_cover_data, write_file_request->tag_id3v2_version);
+    }
   }
   else if (TagReaderLoadCoverDataRequestPtr load_cover_data_request = dynamic_pointer_cast<TagReaderLoadCoverDataRequest>(request)) {
     QByteArray cover_data;
@@ -219,6 +296,18 @@ void TagReaderClient::ProcessRequest(TagReaderRequestPtr request) {
   else if (TagReaderSaveRatingRequestPtr save_rating_request = dynamic_pointer_cast<TagReaderSaveRatingRequest>(request)) {
     result = SaveSongRatingBlocking(save_rating_request->filename, save_rating_request->rating);
   }
+  else if (TagReaderSaveLyricsRequestPtr save_lyrics_request = dynamic_pointer_cast<TagReaderSaveLyricsRequest>(request)) {
+    if (save_lyrics_request->synced) {
+      result = SaveSongSyncedLyricsBlocking(save_lyrics_request->filename, save_lyrics_request->lyrics);
+    }
+    else {
+      result = SaveSongLyricsBlocking(save_lyrics_request->filename, save_lyrics_request->lyrics);
+    }
+  }
+  else {
+    result = TagReaderResult::ErrorCode::Unsupported;
+    qLog(Error) << "Unknown tagreader request type";
+  }
 
   reply->set_result(result);
 
@@ -230,13 +319,14 @@ bool TagReaderClient::IsMediaFileBlocking(const QString &filename) const {
 
   Q_ASSERT(QThread::currentThread() != thread());
 
+  const TagReaderFileLocks::Locker l(&file_locks_, filename, TagReaderFileLocks::Mode::Read);
   return tagreader_.IsMediaFile(filename).success() || gmereader_.IsMediaFile(filename).success();
 
 }
 
 TagReaderReplyPtr TagReaderClient::IsMediaFileAsync(const QString &filename) {
 
-  Q_ASSERT(QThread::currentThread() != thread());
+  Q_ASSERT(exited_ || QThread::currentThread() != thread());
 
   TagReaderReplyPtr reply = TagReaderReply::Create<TagReaderReply>(filename);
 
@@ -252,6 +342,7 @@ TagReaderReplyPtr TagReaderClient::IsMediaFileAsync(const QString &filename) {
 
 TagReaderResult TagReaderClient::ReadFileBlocking(const QString &filename, Song *song) {
 
+  const TagReaderFileLocks::Locker l(&file_locks_, filename, TagReaderFileLocks::Mode::Read);
   const TagReaderResult result = tagreader_.ReadFile(filename, song);
   if (result.error_code == TagReaderResult::ErrorCode::FileOpenError || result.error_code == TagReaderResult::ErrorCode::Unsupported) {
     return gmereader_.ReadFile(filename, song);
@@ -261,15 +352,16 @@ TagReaderResult TagReaderClient::ReadFileBlocking(const QString &filename, Song 
 
 }
 
-TagReaderReadFileReplyPtr TagReaderClient::ReadFileAsync(const QString &filename) {
+TagReaderReadFileReplyPtr TagReaderClient::ReadFileAsync(const QString &filename, const Song &song) {
 
-  Q_ASSERT(QThread::currentThread() != thread());
+  Q_ASSERT(exited_ || QThread::currentThread() != thread());
 
   TagReaderReadFileReplyPtr reply = TagReaderReply::Create<TagReaderReadFileReply>(filename);
 
   TagReaderReadFileRequestPtr request = TagReaderReadFileRequest::Create(filename);
   request->reply = reply;
   request->filename = filename;
+  request->song = song;
 
   EnqueueRequest(request);
 
@@ -286,7 +378,7 @@ TagReaderResult TagReaderClient::ReadStreamBlocking(const QUrl &url, const QStri
 
 TagReaderReadStreamReplyPtr TagReaderClient::ReadStreamAsync(const QUrl &url, const QString &filename, const quint64 size, const quint64 mtime, const QString &token_type, const QString &access_token) {
 
-  Q_ASSERT(QThread::currentThread() != thread());
+  Q_ASSERT(exited_ || QThread::currentThread() != thread());
 
   TagReaderReadStreamReplyPtr reply = TagReaderReply::Create<TagReaderReadStreamReply>(url, filename);
 
@@ -306,13 +398,14 @@ TagReaderReadStreamReplyPtr TagReaderClient::ReadStreamAsync(const QUrl &url, co
 
 TagReaderResult TagReaderClient::WriteFileBlocking(const QString &filename, const Song &song, const SaveTagsOptions save_tags_options, const SaveTagCoverData &save_tag_cover_data, const TagID3v2Version tag_id3v2_version) {
 
+  const TagReaderFileLocks::Locker l(&file_locks_, filename, TagReaderFileLocks::Mode::Write);
   return tagreader_.WriteFile(filename, song, save_tags_options, save_tag_cover_data, tag_id3v2_version);
 
 }
 
 TagReaderReplyPtr TagReaderClient::WriteFileAsync(const QString &filename, const Song &song, const SaveTagsOptions save_tags_options, const SaveTagCoverData &save_tag_cover_data, const TagID3v2Version tag_id3v2_version) {
 
-  Q_ASSERT(QThread::currentThread() != thread());
+  Q_ASSERT(exited_ || QThread::currentThread() != thread());
 
   TagReaderReplyPtr reply = TagReaderReply::Create<TagReaderReply>(filename);
 
@@ -330,8 +423,27 @@ TagReaderReplyPtr TagReaderClient::WriteFileAsync(const QString &filename, const
 
 }
 
+TagReaderReplyPtr TagReaderClient::UpdateFileAsync(const QString &filename, const std::function<bool(Song *song)> &update_song) {
+
+  Q_ASSERT(exited_ || QThread::currentThread() != thread());
+
+  TagReaderReplyPtr reply = TagReaderReply::Create<TagReaderReply>(filename);
+
+  TagReaderWriteFileRequestPtr request = TagReaderWriteFileRequest::Create(filename);
+  request->reply = reply;
+  request->filename = filename;
+  request->save_tags_options = SaveTagsOption::Tags;
+  request->update_song = update_song;
+
+  EnqueueRequest(request);
+
+  return reply;
+
+}
+
 TagReaderResult TagReaderClient::LoadCoverDataBlocking(const QString &filename, QByteArray &data) {
 
+  const TagReaderFileLocks::Locker l(&file_locks_, filename, TagReaderFileLocks::Mode::Read);
   return tagreader_.LoadEmbeddedCover(filename, data);
 
 }
@@ -351,7 +463,7 @@ TagReaderResult TagReaderClient::LoadCoverImageBlocking(const QString &filename,
 
 TagReaderLoadCoverDataReplyPtr TagReaderClient::LoadCoverDataAsync(const QString &filename) {
 
-  Q_ASSERT(QThread::currentThread() != thread());
+  Q_ASSERT(exited_ || QThread::currentThread() != thread());
 
   TagReaderLoadCoverDataReplyPtr reply = TagReaderReply::Create<TagReaderLoadCoverDataReply>(filename);
 
@@ -367,7 +479,7 @@ TagReaderLoadCoverDataReplyPtr TagReaderClient::LoadCoverDataAsync(const QString
 
 TagReaderLoadCoverImageReplyPtr TagReaderClient::LoadCoverImageAsync(const QString &filename) {
 
-  Q_ASSERT(QThread::currentThread() != thread());
+  Q_ASSERT(exited_ || QThread::currentThread() != thread());
 
   TagReaderLoadCoverImageReplyPtr reply = TagReaderReply::Create<TagReaderLoadCoverImageReply>(filename);
 
@@ -383,13 +495,14 @@ TagReaderLoadCoverImageReplyPtr TagReaderClient::LoadCoverImageAsync(const QStri
 
 TagReaderResult TagReaderClient::SaveCoverBlocking(const QString &filename, const SaveTagCoverData &save_tag_cover_data) {
 
+  const TagReaderFileLocks::Locker l(&file_locks_, filename, TagReaderFileLocks::Mode::Write);
   return tagreader_.SaveEmbeddedCover(filename, save_tag_cover_data);
 
 }
 
 TagReaderReplyPtr TagReaderClient::SaveCoverAsync(const QString &filename, const SaveTagCoverData &save_tag_cover_data) {
 
-  Q_ASSERT(QThread::currentThread() != thread());
+  Q_ASSERT(exited_ || QThread::currentThread() != thread());
 
   TagReaderReplyPtr reply = TagReaderReply::Create<TagReaderReply>(filename);
 
@@ -406,7 +519,7 @@ TagReaderReplyPtr TagReaderClient::SaveCoverAsync(const QString &filename, const
 
 TagReaderReplyPtr TagReaderClient::SaveSongPlaycountAsync(const QString &filename, const uint playcount) {
 
-  Q_ASSERT(QThread::currentThread() != thread());
+  Q_ASSERT(exited_ || QThread::currentThread() != thread());
 
   TagReaderReplyPtr reply = TagReaderReply::Create<TagReaderReply>(filename);
 
@@ -423,13 +536,14 @@ TagReaderReplyPtr TagReaderClient::SaveSongPlaycountAsync(const QString &filenam
 
 TagReaderResult TagReaderClient::SaveSongPlaycountBlocking(const QString &filename, const uint playcount) {
 
+  const TagReaderFileLocks::Locker l(&file_locks_, filename, TagReaderFileLocks::Mode::Write);
   return tagreader_.SaveSongPlaycount(filename, playcount);
 
 }
 
 void TagReaderClient::SaveSongsPlaycountAsync(const SongList &songs) {
 
-  Q_ASSERT(QThread::currentThread() != thread());
+  Q_ASSERT(exited_ || QThread::currentThread() != thread());
 
   for (const Song &song : songs) {
     SharedPtr<QMetaObject::Connection> connection = make_shared<QMetaObject::Connection>();
@@ -443,13 +557,14 @@ void TagReaderClient::SaveSongsPlaycountAsync(const SongList &songs) {
 
 TagReaderResult TagReaderClient::SaveSongRatingBlocking(const QString &filename, const float rating) {
 
+  const TagReaderFileLocks::Locker l(&file_locks_, filename, TagReaderFileLocks::Mode::Write);
   return tagreader_.SaveSongRating(filename, rating);
 
 }
 
 TagReaderReplyPtr TagReaderClient::SaveSongRatingAsync(const QString &filename, const float rating) {
 
-  Q_ASSERT(QThread::currentThread() != thread());
+  Q_ASSERT(exited_ || QThread::currentThread() != thread());
 
   TagReaderReplyPtr reply = TagReaderReply::Create<TagReaderReply>(filename);
 
@@ -466,7 +581,7 @@ TagReaderReplyPtr TagReaderClient::SaveSongRatingAsync(const QString &filename, 
 
 void TagReaderClient::SaveSongsRatingAsync(const SongList &songs) {
 
-  Q_ASSERT(QThread::currentThread() != thread());
+  Q_ASSERT(exited_ || QThread::currentThread() != thread());
 
   for (const Song &song : songs) {
     SharedPtr<QMetaObject::Connection> connection = make_shared<QMetaObject::Connection>();
@@ -475,5 +590,55 @@ void TagReaderClient::SaveSongsRatingAsync(const SongList &songs) {
       QObject::disconnect(*connection);
     }, Qt::QueuedConnection);
   }
+
+}
+
+TagReaderResult TagReaderClient::SaveSongLyricsBlocking(const QString &filename, const QString &lyrics) {
+
+  const TagReaderFileLocks::Locker l(&file_locks_, filename, TagReaderFileLocks::Mode::Write);
+  return tagreader_.SaveSongLyrics(filename, lyrics);
+
+}
+
+TagReaderReplyPtr TagReaderClient::SaveSongLyricsAsync(const QString &filename, const QString &lyrics) {
+
+  Q_ASSERT(exited_ || QThread::currentThread() != thread());
+
+  TagReaderReplyPtr reply = TagReaderReply::Create<TagReaderReply>(filename);
+
+  TagReaderSaveLyricsRequestPtr request = TagReaderSaveLyricsRequest::Create(filename);
+  request->reply = reply;
+  request->filename = filename;
+  request->lyrics = lyrics;
+  request->synced = false;
+
+  EnqueueRequest(request);
+
+  return reply;
+
+}
+
+TagReaderResult TagReaderClient::SaveSongSyncedLyricsBlocking(const QString &filename, const QString &synced_lyrics) {
+
+  const TagReaderFileLocks::Locker l(&file_locks_, filename, TagReaderFileLocks::Mode::Write);
+  return tagreader_.SaveSongSyncedLyrics(filename, synced_lyrics);
+
+}
+
+TagReaderReplyPtr TagReaderClient::SaveSongSyncedLyricsAsync(const QString &filename, const QString &synced_lyrics) {
+
+  Q_ASSERT(exited_ || QThread::currentThread() != thread());
+
+  TagReaderReplyPtr reply = TagReaderReply::Create<TagReaderReply>(filename);
+
+  TagReaderSaveLyricsRequestPtr request = TagReaderSaveLyricsRequest::Create(filename);
+  request->reply = reply;
+  request->filename = filename;
+  request->lyrics = synced_lyrics;
+  request->synced = true;
+
+  EnqueueRequest(request);
+
+  return reply;
 
 }

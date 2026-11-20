@@ -1,6 +1,7 @@
 /*
  * Strawberry Music Player
  * Copyright 2026, Malte Zilinski <malte@zilinski.eu>
+ * Copyright 2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -17,13 +18,17 @@
  *
  */
 
+#include <chrono>
+
 #include <QWidget>
 #include <QString>
 #include <QUrl>
 #include <QTimer>
+#include <QSignalBlocker>
 #include <QMenu>
 #include <QAction>
 #include <QShowEvent>
+#include <QSortFilterProxyModel>
 
 #include "core/iconloader.h"
 #include "core/settings.h"
@@ -35,6 +40,7 @@
 #include "radiomimedata.h"
 #include "ui_radiobrowsersearchview.h"
 
+using namespace std::chrono_literals;
 using namespace Qt::Literals::StringLiterals;
 
 RadioBrowserSearchView::RadioBrowserSearchView(QWidget *parent)
@@ -42,17 +48,24 @@ RadioBrowserSearchView::RadioBrowserSearchView(QWidget *parent)
       ui_(new Ui_RadioBrowserSearchView),
       service_(nullptr),
       model_(new RadioBrowserSearchModel(this)),
+      sort_model_(new QSortFilterProxyModel(this)),
       search_timer_(new QTimer(this)),
       context_menu_(nullptr),
       action_add_to_playlist_(nullptr),
       current_offset_(0),
       search_limit_(100),
+      hide_broken_(true),
       has_more_(false),
-      initialized_(false) {
+      countries_loaded_(false) {
 
   ui_->setupUi(this);
 
-  ui_->results->setModel(model_);
+  // Client-side sorting of the loaded results by clicking a column header.
+  // Locale-aware so names/countries sort naturally, and dynamic so appended pages (Load more) stay sorted.
+  sort_model_->setSourceModel(model_);
+  sort_model_->setSortLocaleAware(true);
+  sort_model_->setDynamicSortFilter(true);
+  ui_->results->setModel(sort_model_);
 
   StretchHeaderView *header = new StretchHeaderView(Qt::Horizontal, this);
   ui_->results->setHeader(header);
@@ -61,6 +74,10 @@ RadioBrowserSearchView::RadioBrowserSearchView(QWidget *parent)
   header->SetColumnWidth(static_cast<int>(RadioBrowserSearchModel::Column::Country), 0.2);
   header->SetColumnWidth(static_cast<int>(RadioBrowserSearchModel::Column::Tags), 0.2);
   header->SetColumnWidth(static_cast<int>(RadioBrowserSearchModel::Column::Codec), 0.1);
+
+  // Start unsorted so the server-provided order (the "Sort" combo box) is what the user sees until they click a column header.
+  header->setSortIndicator(-1, Qt::AscendingOrder);
+  ui_->results->setSortingEnabled(true);
 
   ui_->search->setPlaceholderText(tr("Search radio stations..."));
 
@@ -74,7 +91,7 @@ RadioBrowserSearchView::RadioBrowserSearchView(QWidget *parent)
   ui_->combo_sort->addItem(tr("By bitrate"), u"bitrate"_s);
 
   search_timer_->setSingleShot(true);
-  search_timer_->setInterval(300);
+  search_timer_->setInterval(300ms);
 
   QObject::connect(ui_->search, &SearchField::textChanged, this, &RadioBrowserSearchView::TextChanged);
   QObject::connect(search_timer_, &QTimer::timeout, this, &RadioBrowserSearchView::SearchTriggered);
@@ -100,9 +117,9 @@ void RadioBrowserSearchView::showEvent(QShowEvent *e) {
 
   Q_UNUSED(e)
 
-  if (!initialized_ && service_) {
+  // Retried on every show until the fetch succeeds, so a failed fetch doesn't leave the country filter empty until restart.
+  if (!countries_loaded_ && service_) {
     service_->FetchCountries();
-    initialized_ = true;
   }
 
 }
@@ -118,8 +135,9 @@ void RadioBrowserSearchView::Init(RadioBrowserService *service) {
   Settings s;
   s.beginGroup(QLatin1String(RadioBrowserSettings::kSettingsGroup));
   search_limit_ = s.value(QLatin1String(RadioBrowserSettings::kSearchLimit), RadioBrowserSettings::kSearchLimitDefault).toInt();
+  hide_broken_ = s.value(QLatin1String(RadioBrowserSettings::kHideBroken), RadioBrowserSettings::kHideBrokenDefault).toBool();
 
-  const QString default_sort = s.value(u"default_sort"_s, u"votes"_s).toString();
+  const QString default_sort = s.value(QLatin1String(RadioBrowserSettings::kDefaultSort), QLatin1String(RadioBrowserSettings::kDefaultSortDefault)).toString();
   for (int i = 0; i < ui_->combo_sort->count(); ++i) {
     if (ui_->combo_sort->itemData(i).toString() == default_sort) {
       ui_->combo_sort->setCurrentIndex(i);
@@ -127,7 +145,7 @@ void RadioBrowserSearchView::Init(RadioBrowserService *service) {
     }
   }
 
-  default_country_ = s.value(u"default_country"_s).toString();
+  default_country_ = s.value(QLatin1String(RadioBrowserSettings::kDefaultCountry)).toString();
   s.endGroup();
 
 }
@@ -140,6 +158,9 @@ void RadioBrowserSearchView::TextChanged(const QString &text) {
 }
 
 void RadioBrowserSearchView::SearchTriggered() {
+
+  // The search uses the current text, so a pending search for a text change would only search again.
+  search_timer_->stop();
 
   current_offset_ = 0;
   model_->Clear();
@@ -158,7 +179,7 @@ void RadioBrowserSearchView::DoSearch() {
   ui_->label_status->setText(tr("Searching..."));
   ui_->stacked->setCurrentWidget(ui_->page_results);
 
-  service_->Search(query, country, QString(), QString(), order, search_limit_, current_offset_);
+  service_->Search(query, country, QString(), QString(), order, search_limit_, current_offset_, hide_broken_);
 
 }
 
@@ -186,22 +207,31 @@ void RadioBrowserSearchView::SearchError(const QString &error) {
 
 void RadioBrowserSearchView::CountriesLoaded(const QList<QPair<QString, QString>> &countries) {
 
-  ui_->combo_country->clear();
-  ui_->combo_country->addItem(tr("All countries"), QString());
+  countries_loaded_ = true;
 
-  for (const QPair<QString, QString> &entry : countries) {
-    ui_->combo_country->addItem(entry.first, entry.second);
-  }
+  {
+    // Clearing and filling the combo box changes the current index several times, search only once when it's done.
+    const QSignalBlocker blocker(ui_->combo_country);
 
-  // Restore saved default country
-  if (!default_country_.isEmpty()) {
-    for (int i = 0; i < ui_->combo_country->count(); ++i) {
-      if (ui_->combo_country->itemData(i).toString() == default_country_) {
-        ui_->combo_country->setCurrentIndex(i);
-        break;
+    ui_->combo_country->clear();
+    ui_->combo_country->addItem(tr("All countries"), QString());
+
+    for (const QPair<QString, QString> &entry : countries) {
+      ui_->combo_country->addItem(entry.first, entry.second);
+    }
+
+    // Restore saved default country
+    if (!default_country_.isEmpty()) {
+      for (int i = 0; i < ui_->combo_country->count(); ++i) {
+        if (ui_->combo_country->itemData(i).toString() == default_country_) {
+          ui_->combo_country->setCurrentIndex(i);
+          break;
+        }
       }
     }
   }
+
+  if (service_) SearchTriggered();
 
 }
 
@@ -224,7 +254,11 @@ void RadioBrowserSearchView::SortChanged(const int index) {
 
   Q_UNUSED(index)
 
-  if (service_) SearchTriggered();
+  if (!service_) return;
+
+  // Changing the server-side sort order clears any client-side column sort, otherwise the chosen order would stay hidden behind the column sort and the combo box would appear to do nothing.
+  ui_->results->header()->setSortIndicator(-1, Qt::AscendingOrder);
+  SearchTriggered();
 
 }
 
@@ -232,7 +266,7 @@ void RadioBrowserSearchView::ItemDoubleClicked(const QModelIndex &index) {
 
   if (!index.isValid()) return;
 
-  const RadioChannel channel = model_->ChannelForRow(index.row());
+  const RadioChannel channel = model_->ChannelForRow(sort_model_->mapToSource(index).row());
   if (channel.url.isEmpty()) return;
 
   RadioMimeData *mimedata = new RadioMimeData;
@@ -248,7 +282,7 @@ void RadioBrowserSearchView::AddSelectedToPlaylist() {
 
   RadioMimeData *mimedata = new RadioMimeData;
   for (const QModelIndex &idx : selected) {
-    const RadioChannel channel = model_->ChannelForRow(idx.row());
+    const RadioChannel channel = model_->ChannelForRow(sort_model_->mapToSource(idx).row());
     if (!channel.url.isEmpty()) {
       mimedata->songs << channel.ToSong();
     }
@@ -262,7 +296,7 @@ void RadioBrowserSearchView::AddSelectedToPlaylist() {
 
 }
 
-void RadioBrowserSearchView::ShowContextMenu(const QPoint &pos) {
+void RadioBrowserSearchView::ShowContextMenu(const QPoint pos) {
 
   if (!context_menu_) {
     context_menu_ = new QMenu(this);

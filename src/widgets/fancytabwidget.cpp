@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2018, Vikram Ambrose <ambroseworks@gmail.com>
- * Copyright 2018-2024, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -57,6 +57,9 @@ constexpr int IconSize_LargeSidebar = 40;
 constexpr int IconSize_SmallSidebar = 32;
 }  // namespace
 
+const char *FancyTabWidget::kTabMode = "tab_mode";
+const char *FancyTabWidget::kCurrentTab = "current_tab";
+
 FancyTabWidget::FancyTabWidget(QWidget *parent)
     : QTabWidget(parent),
       menu_(nullptr),
@@ -110,8 +113,10 @@ void FancyTabWidget::SaveSettings(const QString &settings_group) {
   Settings s;
   s.beginGroup(settings_group);
 
-  s.setValue("tab_mode", static_cast<int>(mode_));
-  s.setValue("current_tab", currentIndex());
+  if (mode_ != Mode::None) {
+    s.setValue(kTabMode, static_cast<int>(mode_));
+  }
+  s.setValue(kCurrentTab, currentIndex());
 
   for (FancyTabData *tab : std::as_const(tabs_)) {
     QString k = u"tab_"_s + tab->name();
@@ -132,8 +137,8 @@ void FancyTabWidget::ReloadSettings() {
 
   Settings s;
   s.beginGroup(AppearanceSettings::kSettingsGroup);
-  bg_color_system_ = s.value(AppearanceSettings::kTabBarSystemColor, false).toBool();
-  bg_gradient_ = s.value(AppearanceSettings::kTabBarGradient, true).toBool();
+  bg_color_system_ = s.value(AppearanceSettings::kTabBarSystemColor, AppearanceSettings::kDefaultTabBarSystemColor).toBool();
+  bg_gradient_ = s.value(AppearanceSettings::kTabBarGradient, AppearanceSettings::kDefaultTabBarGradient).toBool();
   bg_color_ = DefaultTabbarBgColor();
   if (!bg_color_system_) {
     bg_color_ = s.value(AppearanceSettings::kTabBarColor, bg_color_).value<QColor>();
@@ -276,8 +281,8 @@ void FancyTabWidget::SetCurrentIndex(int idx) {
   if (idx >= count() || idx < 0) idx = 0;
 
   QWidget *currentPage = widget(idx);
-  QLayout *layout = currentPage->layout();
-  if (bottom_widget_) layout->addWidget(bottom_widget_);
+  QLayout *layout = currentPage ? currentPage->layout() : nullptr;
+  if (bottom_widget_ && layout) layout->addWidget(bottom_widget_);
   QTabWidget::setCurrentIndex(idx);
 
 }
@@ -285,8 +290,8 @@ void FancyTabWidget::SetCurrentIndex(int idx) {
 void FancyTabWidget::CurrentTabChangedSlot(const int idx) {
 
   QWidget *currentPage = currentWidget();
-  QLayout *layout = currentPage->layout();
-  if (bottom_widget_) layout->addWidget(bottom_widget_);
+  QLayout *layout = currentPage ? currentPage->layout() : nullptr;
+  if (bottom_widget_ && layout) layout->addWidget(bottom_widget_);
 
   Q_EMIT CurrentTabChanged(idx);
 
@@ -311,7 +316,8 @@ void FancyTabWidget::paintEvent(QPaintEvent *pe) {
   QRect backgroundRect = rect();
   backgroundRect.setWidth(tabBar()->width());
 
-  QString key = QString::asprintf("mh_vertical %d %d %d %d %d", backgroundRect.width(), backgroundRect.height(), bg_color_.rgb(), (bg_gradient_ ? 1 : 0), (background_pixmap_.isNull() ? 0 : 1));
+  // The shadow and the border are derived from the base color of StyleHelper, which changes with the palette, also with a custom background color.
+  QString key = QString::asprintf("mh_vertical %d %d %d %d %d %d", backgroundRect.width(), backgroundRect.height(), bg_color_.rgb(), StyleHelper::baseColor().rgb(), (bg_gradient_ ? 1 : 0), (background_pixmap_.isNull() ? 0 : 1));
 
   QPixmap pixmap;
   if (!QPixmapCache::find(key, &pixmap)) {
@@ -341,14 +347,19 @@ void FancyTabWidget::paintEvent(QPaintEvent *pe) {
     }
 
     // Draw the translucent png graphics over the gradient fill
+    // Repeat it horizontally too, the sidebar with labels is wider than the graphics.
     if (!background_pixmap_.isNull()) {
       QRect pixmap_rect(background_pixmap_.rect());
       pixmap_rect.moveTo(backgroundRect.topLeft());
 
       while (pixmap_rect.top() < backgroundRect.bottom()) {
-        QRect source_rect(pixmap_rect.intersected(backgroundRect));
-        source_rect.moveTo(0, 0);
-        p.drawPixmap(pixmap_rect.topLeft(), background_pixmap_, source_rect);
+        pixmap_rect.moveLeft(backgroundRect.left());
+        while (pixmap_rect.left() < backgroundRect.right()) {
+          QRect source_rect(pixmap_rect.intersected(backgroundRect));
+          source_rect.moveTo(0, 0);
+          p.drawPixmap(pixmap_rect.topLeft(), background_pixmap_, source_rect);
+          pixmap_rect.moveLeft(pixmap_rect.right() + 1);
+        }
         pixmap_rect.moveTop(pixmap_rect.bottom() - 10);
       }
     }

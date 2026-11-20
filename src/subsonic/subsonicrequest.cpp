@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2019-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -19,6 +19,8 @@
 
 #include "config.h"
 
+#include <cmath>
+
 #include <QObject>
 #include <QDir>
 #include <QMimeDatabase>
@@ -30,7 +32,6 @@
 #include <QDateTime>
 #include <QImage>
 #include <QImageReader>
-#include <QNetworkAccessManager>
 #include <QNetworkRequest>
 #include <QNetworkReply>
 #include <QSslConfiguration>
@@ -39,11 +40,14 @@
 #include <QJsonArray>
 #include <QJsonValue>
 
+#include "includes/shared_ptr.h"
 #include "core/logging.h"
 #include "core/song.h"
+#include "core/networkaccessmanager.h"
 #include "core/networktimeouts.h"
 #include "utilities/strutils.h"
 #include "utilities/imageutils.h"
+#include "utilities/coverutils.h"
 #include "constants/timeconstants.h"
 #include "subsonicservice.h"
 #include "subsonicurlhandler.h"
@@ -58,11 +62,10 @@ constexpr int kMaxConcurrentAlbumSongsRequests = 3;
 constexpr int kMaxConcurrentAlbumCoverRequests = 1;
 }  // namespace
 
-SubsonicRequest::SubsonicRequest(SubsonicService *service, SubsonicUrlHandler *url_handler, QObject *parent)
-    : SubsonicBaseRequest(service, parent),
+SubsonicRequest::SubsonicRequest(SubsonicService *service, SubsonicUrlHandler *url_handler, const SharedPtr<NetworkAccessManager> network, QObject *parent)
+    : SubsonicBaseRequest(service, network, parent),
       service_(service),
       url_handler_(url_handler),
-      network_(new QNetworkAccessManager(this)),
       timeouts_(new NetworkTimeouts(30000, this)),
       finished_(false),
       albums_requests_active_(0),
@@ -72,23 +75,21 @@ SubsonicRequest::SubsonicRequest(SubsonicService *service, SubsonicUrlHandler *u
       album_covers_requests_active_(0),
       album_covers_requested_(0),
       album_covers_received_(0),
-      no_results_(false) {
-
-  network_->setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);
-
-}
+      no_results_(false),
+      album_without_songs_received_(false) {}
 
 SubsonicRequest::~SubsonicRequest() {
 
-  while (!replies_.isEmpty()) {
-    QNetworkReply *reply = replies_.takeFirst();
-    QObject::disconnect(reply, nullptr, this, nullptr);
-    if (reply->isRunning()) reply->abort();
-    reply->deleteLater();
-  }
+  AbortReplies(replies_);
+  AbortReplies(album_cover_replies_);
 
-  while (!album_cover_replies_.isEmpty()) {
-    QNetworkReply *reply = album_cover_replies_.takeFirst();
+}
+
+void SubsonicRequest::AbortReplies(QList<QNetworkReply*> &replies) {
+
+  // The replies are owned by the shared network access manager, which outlives this request, so they have to be aborted and deleted explicitly.
+  while (!replies.isEmpty()) {
+    QNetworkReply *reply = replies.takeFirst();
     QObject::disconnect(reply, nullptr, this, nullptr);
     if (reply->isRunning()) reply->abort();
     reply->deleteLater();
@@ -118,8 +119,9 @@ void SubsonicRequest::Reset() {
   cover_urls_.clear();
   errors_.clear();
   no_results_ = false;
-  replies_.clear();
-  album_cover_replies_.clear();
+  album_without_songs_received_ = false;
+  AbortReplies(replies_);
+  AbortReplies(album_cover_replies_);
 
 }
 
@@ -171,7 +173,8 @@ void SubsonicRequest::AlbumsReplyReceived(QNetworkReply *reply, const int offset
   --albums_requests_active_;
 
   int albums_received = 0;
-  const QScopeGuard finish_check = qScopeGuard([this, offset_requested, size_requested, &albums_received]() { AlbumsFinishCheck(offset_requested, size_requested, albums_received); });
+  int albums_added = 0;
+  const QScopeGuard finish_check = qScopeGuard([this, offset_requested, size_requested, &albums_received, &albums_added]() { AlbumsFinishCheck(offset_requested, size_requested, albums_received, albums_added); });
 
   if (finished_) return;
 
@@ -196,6 +199,7 @@ void SubsonicRequest::AlbumsReplyReceived(QNetworkReply *reply, const int offset
 
   if (!value_albumlist.isObject()) {
     Error(u"Json album list is not an object."_s, value_albumlist);
+    return;
   }
   json_object = value_albumlist.toObject();
   if (json_object.isEmpty()) {
@@ -205,6 +209,7 @@ void SubsonicRequest::AlbumsReplyReceived(QNetworkReply *reply, const int offset
 
   if (!json_object.contains("album"_L1)) {
     Error(u"Json album list does not contain album array."_s, json_object);
+    return;
   }
   const QJsonValue json_album = json_object["album"_L1];
   if (json_album.isNull()) {
@@ -213,6 +218,7 @@ void SubsonicRequest::AlbumsReplyReceived(QNetworkReply *reply, const int offset
   }
   if (!json_album.isArray()) {
     Error(u"Json album is not an array."_s, json_album);
+    return;
   }
   const QJsonArray array_albums = json_album.toArray();
 
@@ -231,8 +237,9 @@ void SubsonicRequest::AlbumsReplyReceived(QNetworkReply *reply, const int offset
     }
     const QJsonObject object_album = value_album.toObject();
 
-    if (!object_album.contains("id"_L1) || !object_album.contains("artist"_L1)) {
-      Error(u"Invalid Json reply, album object in array is missing ID or artist."_s, object_album);
+    // The artist is optional in the Subsonic API.
+    if (!object_album.contains("id"_L1)) {
+      Error(u"Invalid Json reply, album object in array is missing ID."_s, object_album);
       continue;
     }
 
@@ -257,16 +264,18 @@ void SubsonicRequest::AlbumsReplyReceived(QNetworkReply *reply, const int offset
     request.album_id = album_id;
     request.album_artist = artist;
     album_songs_requests_pending_.insert(album_id, request);
+    ++albums_added;
 
   }
 
 }
 
-void SubsonicRequest::AlbumsFinishCheck(const int offset, const int size, const int albums_received) {
+void SubsonicRequest::AlbumsFinishCheck(const int offset, const int size, const int albums_received, const int albums_added) {
 
   if (finished_) return;
 
-  if (albums_received > 0 && albums_received >= size) {
+  // The next page is only requested when the albums received were new, a server which ignores the offset sends the same albums again, and would be asked for the next page forever.
+  if (albums_received > 0 && albums_received >= size && albums_added > 0) {
     int offset_next = offset + albums_received;
     if (offset_next > 0) {
       AddAlbumsRequest(offset_next);
@@ -349,7 +358,7 @@ void SubsonicRequest::AlbumSongsReplyReceived(QNetworkReply *reply, const QStrin
   }
 
   if (!json_object.contains("album"_L1)) {
-    Error(u"Json reply is missing albumList."_s, json_object);
+    Error(u"Json reply is missing album."_s, json_object);
     return;
   }
   const QJsonValue value_album = json_object["album"_L1];
@@ -360,8 +369,9 @@ void SubsonicRequest::AlbumSongsReplyReceived(QNetworkReply *reply, const QStrin
   }
   const QJsonObject object_album = value_album.toObject();
 
+  // Albums without songs have no song array.
   if (!object_album.contains("song"_L1)) {
-    Error(u"Json album object does not contain song array."_s, object_album);
+    album_without_songs_received_ = true;
     return;
   }
   const QJsonValue value_songs = object_album["song"_L1];
@@ -370,6 +380,9 @@ void SubsonicRequest::AlbumSongsReplyReceived(QNetworkReply *reply, const QStrin
     return;
   }
   const QJsonArray array_songs = value_songs.toArray();
+  if (array_songs.isEmpty()) {
+    album_without_songs_received_ = true;
+  }
 
   qint64 created = 0;
   if (object_album.contains("created"_L1)) {
@@ -440,13 +453,9 @@ QString SubsonicRequest::ParseSong(Song &song, const QJsonObject &json_object, c
   Q_UNUSED(artist_id_requested);
   Q_UNUSED(album_id_requested);
 
-  if (!json_object.contains("id"_L1) ||
-      !json_object.contains("title"_L1) ||
-      !json_object.contains("size"_L1) ||
-      !json_object.contains("suffix"_L1) ||
-      !json_object.contains("duration"_L1) ||
-      !json_object.contains("type"_L1)) {
-    Error(u"Invalid Json reply, song is missing one or more values."_s, json_object);
+  // The other values, like the size and duration, are optional in the Subsonic API.
+  if (!json_object.contains("id"_L1) || !json_object.contains("title"_L1)) {
+    Error(u"Invalid Json reply, song is missing ID or title."_s, json_object);
     return QString();
   }
 
@@ -497,13 +506,15 @@ QString SubsonicRequest::ParseSong(Song &song, const QJsonObject &json_object, c
     size = json_object["size"_L1].toInt();
   }
 
-  qint64 duration = 0;
+  // The duration is in seconds, some servers send it with decimals, which toInt() returns as 0.
+  double duration_sec = 0.0;
   if (json_object["duration"_L1].type() == QJsonValue::String) {
-    duration = json_object["duration"_L1].toString().toInt() * kNsecPerSec;
+    duration_sec = json_object["duration"_L1].toString().toDouble();
   }
   else {
-    duration = json_object["duration"_L1].toInt() * kNsecPerSec;
+    duration_sec = json_object["duration"_L1].toDouble();
   }
+  const qint64 duration = static_cast<qint64>(std::llround(duration_sec * static_cast<double>(kNsecPerSec)));
 
   int bitrate = 0;
   if (json_object.contains("bitRate"_L1)) {
@@ -553,11 +564,15 @@ QString SubsonicRequest::ParseSong(Song &song, const QJsonObject &json_object, c
   QString genre;
   if (json_object.contains("genre"_L1)) genre = json_object["genre"_L1].toString();
 
+  // OpenSubsonic: musicBrainzId on a song is the MusicBrainz recording ID.
+  QString musicbrainz_recording_id;
+  if (json_object.contains("musicBrainzId"_L1)) musicbrainz_recording_id = json_object["musicBrainzId"_L1].toString();
+
   QString cover_id;
   if (use_album_id_for_album_covers() && !album_cover_id.isEmpty()) {
     cover_id = album_cover_id;
   }
-  else {
+  else if (json_object.contains("coverArt"_L1)) {
     if (json_object["coverArt"_L1].type() == QJsonValue::String) {
       cover_id = json_object["coverArt"_L1].toString();
     }
@@ -618,6 +633,7 @@ QString SubsonicRequest::ParseSong(Song &song, const QJsonObject &json_object, c
   song.set_length_nanosec(duration);
   if (cover_url.isValid()) song.set_art_automatic(cover_url);
   song.set_genre(genre);
+  if (!musicbrainz_recording_id.isEmpty()) song.set_musicbrainz_recording_id(musicbrainz_recording_id);
   song.set_directory_id(0);
   song.set_filetype(filetype);
   song.set_filesize(size);
@@ -674,7 +690,8 @@ void SubsonicRequest::AddAlbumCoverRequest(const Song &song) {
   request.album_id = song.album_id();
   request.cover_id = cover_id;
   request.url = cover_url;
-  request.filename = cover_path + QLatin1Char('/') + cover_id + ".jpg"_L1;
+  // The cover ID comes from the server.
+  request.filename = cover_path + QLatin1Char('/') + CoverUtils::FilenameFromId(cover_id) + ".jpg"_L1;
   if (request.filename.isEmpty()) return;
 
   album_covers_requests_sent_.insert(cover_id, song.song_id());
@@ -694,6 +711,8 @@ void SubsonicRequest::FlushAlbumCoverRequests() {
     QNetworkRequest network_request(request.url);
     network_request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     network_request.setAttribute(QNetworkRequest::Http2AllowedAttribute, http2());
+    network_request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+    network_request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
 
     if (!verify_certificate()) {
       QSslConfiguration sslconfig = QSslConfiguration::defaultConfiguration();
@@ -735,14 +754,14 @@ void SubsonicRequest::AlbumCoverReceived(QNetworkReply *reply, const AlbumCoverR
   }
 
   if (reply->error() != QNetworkReply::NoError) {
-    Error(QStringLiteral("%1 (%2) for %3").arg(reply->errorString()).arg(reply->error()).arg(request.url.toString()));
+    Warn(QStringLiteral("%1 (%2) for %3").arg(Utilities::RedactUrls(reply->errorString()), QString::number(reply->error()), Utilities::UrlForLog(request.url)));
     if (album_covers_requests_sent_.contains(request.cover_id)) album_covers_requests_sent_.remove(request.cover_id);
     AlbumCoverFinishCheck();
     return;
   }
 
   if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
-    Error(QStringLiteral("Received HTTP code %1 for %2.").arg(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()).arg(request.url.toString()));
+    Warn(QStringLiteral("Received HTTP code %1 for %2.").arg(QString::number(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()), Utilities::UrlForLog(request.url)));
     if (album_covers_requests_sent_.contains(request.cover_id)) album_covers_requests_sent_.remove(request.cover_id);
     AlbumCoverFinishCheck();
     return;
@@ -753,7 +772,7 @@ void SubsonicRequest::AlbumCoverReceived(QNetworkReply *reply, const AlbumCoverR
     mimetype = mimetype.left(mimetype.indexOf(u';'));
   }
   if (!ImageUtils::SupportedImageMimeTypes().contains(mimetype, Qt::CaseInsensitive) && !ImageUtils::SupportedImageFormats().contains(mimetype, Qt::CaseInsensitive)) {
-    Error(QStringLiteral("Unsupported mimetype for image reader %1 for %2").arg(mimetype, request.url.toString()));
+    Warn(QStringLiteral("Unsupported mimetype for image reader %1 for %2").arg(mimetype, Utilities::UrlForLog(request.url)));
     if (album_covers_requests_sent_.contains(request.cover_id)) album_covers_requests_sent_.remove(request.cover_id);
     AlbumCoverFinishCheck();
     return;
@@ -761,7 +780,7 @@ void SubsonicRequest::AlbumCoverReceived(QNetworkReply *reply, const AlbumCoverR
 
   const QByteArray data = reply->readAll();
   if (data.isEmpty()) {
-    Error(QStringLiteral("Received empty image data for %1").arg(request.url.toString()));
+    Warn(QStringLiteral("Received empty image data for %1").arg(Utilities::UrlForLog(request.url)));
     if (album_covers_requests_sent_.contains(request.cover_id)) album_covers_requests_sent_.remove(request.cover_id);
     AlbumCoverFinishCheck();
     return;
@@ -784,12 +803,12 @@ void SubsonicRequest::AlbumCoverReceived(QNetworkReply *reply, const AlbumCoverR
       }
     }
     else {
-      Error(QStringLiteral("Error saving image data to %1.").arg(request.filename));
+      Warn(QStringLiteral("Error saving image data to %1.").arg(request.filename));
       if (album_covers_requests_sent_.contains(request.cover_id)) album_covers_requests_sent_.remove(request.cover_id);
     }
   }
   else {
-    Error(QStringLiteral("Error decoding image data from %1.").arg(request.url.toString()));
+    Warn(QStringLiteral("Error decoding image data from %1.").arg(Utilities::UrlForLog(request.url)));
     if (album_covers_requests_sent_.contains(request.cover_id)) album_covers_requests_sent_.remove(request.cover_id);
   }
 
@@ -826,7 +845,13 @@ void SubsonicRequest::FinishCheck() {
     }
     else {
       if (songs_.isEmpty() && errors_.isEmpty()) {
-        Q_EMIT Results(songs_, tr("Unknown error"));
+        // Albums without songs are a valid result, it's only unknown why there are no songs when no album was received.
+        if (album_without_songs_received_) {
+          Q_EMIT Results(SongMap(), QString());
+        }
+        else {
+          Q_EMIT Results(songs_, tr("Unknown error"));
+        }
       }
       else {
         Q_EMIT Results(songs_, Utilities::StringListToHTML(errors_));
@@ -849,7 +874,7 @@ void SubsonicRequest::Error(const QString &error, const QVariant &debug) {
 
 void SubsonicRequest::Warn(const QString &error, const QVariant &debug) {
 
-  qLog(Error) << "Subsonic:" << error;
+  qLog(Warning) << "Subsonic:" << error;
   if (debug.isValid()) qLog(Debug) << debug;
 
 }

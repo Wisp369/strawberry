@@ -3,7 +3,7 @@
  * This file was part of Clementine.
  * Copyright 2012, David Sansome <me@davidsansome.com>
  * Copyright 2012, 2014, John Maguire <john.maguire@gmail.com>
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -38,21 +38,21 @@
 #include <QAbstractEventDispatcher>
 #include <QTimer>
 
-#include "core/logging.h"
-
 #include "includes/shared_ptr.h"
 #include "includes/lazy.h"
+#include "core/logging.h"
 #include "core/database.h"
 #include "core/taskmanager.h"
 #include "core/networkaccessmanager.h"
 #include "core/player.h"
-#include "tagreader/tagreaderclient.h"
-#include "engine/devicefinders.h"
 #include "core/urlhandlers.h"
-#include "device/devicemanager.h"
-#include "collection/collectionlibrary.h"
+#include "credentialsmanager/credentialsmanager.h"
+#include "engine/audiodevicelisters.h"
+#include "tagreader/tagreaderclient.h"
+#include "collection/collectionmanager.h"
 #include "playlist/playlistbackend.h"
 #include "playlist/playlistmanager.h"
+#include "device/devicemanager.h"
 #include "covermanager/albumcoverloader.h"
 #include "covermanager/coverproviders.h"
 #include "covermanager/currentalbumcoverloader.h"
@@ -60,28 +60,26 @@
 #include "covermanager/discogscoverprovider.h"
 #include "covermanager/musicbrainzcoverprovider.h"
 #include "covermanager/deezercoverprovider.h"
-#include "covermanager/musixmatchcoverprovider.h"
 #include "covermanager/opentidalcoverprovider.h"
 
 #include "lyrics/lyricsproviders.h"
 #include "lyrics/geniuslyricsprovider.h"
 #include "lyrics/ovhlyricsprovider.h"
-#include "lyrics/lololyricsprovider.h"
 #include "lyrics/musixmatchlyricsprovider.h"
-#include "lyrics/chartlyricsprovider.h"
 #include "lyrics/songlyricscomlyricsprovider.h"
 #include "lyrics/azlyricscomlyricsprovider.h"
 #include "lyrics/elyricsnetlyricsprovider.h"
 #include "lyrics/letraslyricsprovider.h"
-#include "lyrics/lyricfindlyricsprovider.h"
 #include "lyrics/lrcliblyricsprovider.h"
 
 #include "scrobbler/audioscrobbler.h"
 #include "scrobbler/lastfmscrobbler.h"
 #include "scrobbler/listenbrainzscrobbler.h"
-#include "scrobbler/lastfmimport.h"
 #ifdef HAVE_SUBSONIC
 #  include "scrobbler/subsonicscrobbler.h"
+#endif
+#ifdef HAVE_JELLYFIN
+#  include "scrobbler/jellyfinscrobbler.h"
 #endif
 
 #include "streaming/streamingservices.h"
@@ -105,9 +103,22 @@
 #  include "covermanager/qobuzcoverprovider.h"
 #endif
 
+#ifdef HAVE_PLEX
+#  include "plex/plexservice.h"
+#endif
+
+#ifdef HAVE_JELLYFIN
+#  include "jellyfin/jellyfinservice.h"
+#endif
+
 #ifdef HAVE_MOODBAR
 #  include "moodbar/moodbarcontroller.h"
 #  include "moodbar/moodbarloader.h"
+#endif
+
+#ifdef HAVE_WAVEFORM
+#  include "waveform/waveformcontroller.h"
+#  include "waveform/waveformloader.h"
 #endif
 
 #include "radios/radioservices.h"
@@ -127,16 +138,20 @@ class ApplicationImpl {
         database_([app]() {
           Database *database = new Database(app->task_manager());
           app->MoveToNewThread(database);
-          QTimer::singleShot(30s, database, &Database::DoBackup);
+          // Strawberry quits when the database can't be used, it must not be backed up while the error is shown.
+          if (database->startup_error().isEmpty()) {
+            QTimer::singleShot(30s, database, &Database::DoBackup);
+          }
           return database;
         }),
         task_manager_([]() { return new TaskManager(); }),
         player_([app]() { return new Player(app->task_manager(), app->url_handlers(), app->playlist_manager()); }),
         network_([]() { return new NetworkAccessManager(); }),
-        device_finders_([]() { return new DeviceFinders(); }),
+        credentials_manager_([]() { return new CredentialsManager(); }),
+        audio_device_listers_([]() { return new AudioDeviceListers(); }),
         url_handlers_([]() { return new UrlHandlers(); }),
         device_manager_([app]() { return new DeviceManager(app->task_manager(), app->database(), app->tagreader_client(), app->albumcover_loader()); }),
-        collection_([app]() { return new CollectionLibrary(app->database(), app->task_manager(), app->tagreader_client(), app->albumcover_loader()); }),
+        collection_([app]() { return new CollectionManager(app->database(), app->task_manager(), app->tagreader_client(), app->albumcover_loader()); }),
         playlist_backend_([this, app]() {
           PlaylistBackend *playlist_backend = new PlaylistBackend(app->database(), app->tagreader_client(), app->collection_backend());
           app->MoveToThread(playlist_backend, database_->thread());
@@ -150,7 +165,6 @@ class ApplicationImpl {
           cover_providers->AddProvider(new MusicbrainzCoverProvider(app->network()));
           cover_providers->AddProvider(new DiscogsCoverProvider(app->network()));
           cover_providers->AddProvider(new DeezerCoverProvider(app->network()));
-          cover_providers->AddProvider(new MusixmatchCoverProvider(app->network()));
           cover_providers->AddProvider(new OpenTidalCoverProvider(app->network()));
 #ifdef HAVE_TIDAL
           cover_providers->AddProvider(new TidalCoverProvider(app->streaming_services()->Service<TidalService>(), app->network()));
@@ -173,24 +187,21 @@ class ApplicationImpl {
         lyrics_providers_([app]() {
           LyricsProviders *lyrics_providers = new LyricsProviders(app);
           // Initialize the repository of lyrics providers.
-          lyrics_providers->AddProvider(new GeniusLyricsProvider(lyrics_providers->network()));
-          lyrics_providers->AddProvider(new OVHLyricsProvider(lyrics_providers->network()));
-          lyrics_providers->AddProvider(new LoloLyricsProvider(lyrics_providers->network()));
-          lyrics_providers->AddProvider(new MusixmatchLyricsProvider(lyrics_providers->network()));
-          lyrics_providers->AddProvider(new ChartLyricsProvider(lyrics_providers->network()));
-          lyrics_providers->AddProvider(new SongLyricsComLyricsProvider(lyrics_providers->network()));
-          lyrics_providers->AddProvider(new AzLyricsComLyricsProvider(lyrics_providers->network()));
-          lyrics_providers->AddProvider(new ElyricsNetLyricsProvider(lyrics_providers->network()));
-          lyrics_providers->AddProvider(new LetrasLyricsProvider(lyrics_providers->network()));
-          lyrics_providers->AddProvider(new LyricFindLyricsProvider(lyrics_providers->network()));
-          lyrics_providers->AddProvider(new LrcLibLyricsProvider(lyrics_providers->network()));
+          lyrics_providers->AddProvider(new GeniusLyricsProvider(app->network()));
+          lyrics_providers->AddProvider(new OVHLyricsProvider(app->network()));
+          lyrics_providers->AddProvider(new MusixmatchLyricsProvider(app->network()));
+          lyrics_providers->AddProvider(new SongLyricsComLyricsProvider(app->network()));
+          lyrics_providers->AddProvider(new AzLyricsComLyricsProvider(app->network()));
+          lyrics_providers->AddProvider(new ElyricsNetLyricsProvider(app->network()));
+          lyrics_providers->AddProvider(new LetrasLyricsProvider(app->network()));
+          lyrics_providers->AddProvider(new LrcLibLyricsProvider(app->network()));
           lyrics_providers->ReloadSettings();
           return lyrics_providers;
         }),
         streaming_services_([app]() {
           StreamingServices *streaming_services = new StreamingServices();
 #ifdef HAVE_SUBSONIC
-          streaming_services->AddService(make_shared<SubsonicService>(app->task_manager(), app->database(), app->url_handlers(), app->albumcover_loader()));
+          streaming_services->AddService(make_shared<SubsonicService>(app->task_manager(), app->database(), app->network(), app->credentials_manager(), app->url_handlers(), app->albumcover_loader()));
 #endif
 #ifdef HAVE_TIDAL
           streaming_services->AddService(make_shared<TidalService>(app->task_manager(), app->database(), app->network(), app->url_handlers(), app->albumcover_loader()));
@@ -201,9 +212,23 @@ class ApplicationImpl {
 #ifdef HAVE_QOBUZ
           streaming_services->AddService(make_shared<QobuzService>(app->task_manager(), app->database(), app->network(), app->url_handlers(), app->albumcover_loader()));
 #endif
+#ifdef HAVE_PLEX
+          streaming_services->AddService(make_shared<PlexService>(app->task_manager(), app->database(), app->network(), app->url_handlers(), app->albumcover_loader()));
+#endif
+#ifdef HAVE_JELLYFIN
+          streaming_services->AddService(make_shared<JellyfinService>(app->task_manager(), app->database(), app->network(), app->credentials_manager(), app->url_handlers(), app->albumcover_loader()));
+#endif
           return streaming_services;
         }),
         radio_services_([app]() { return new RadioServices(app->task_manager(), app->network(), app->database(), app->albumcover_loader()); }),
+#ifdef HAVE_MOODBAR
+        moodbar_loader_([app]() { return new MoodbarLoader(app); }),
+        moodbar_controller_([app]() { return new MoodbarController(app->player(), app->moodbar_loader()); }),
+#endif
+#ifdef HAVE_WAVEFORM
+        waveform_loader_([app]() { return new WaveformLoader(app); }),
+        waveform_controller_([app]() { return new WaveformController(app->player(), app->waveform_loader()); }),
+#endif
         scrobbler_([app]() {
           AudioScrobbler *scrobbler = new AudioScrobbler(app);
           scrobbler->AddService(make_shared<LastFMScrobbler>(scrobbler->settings(), app->network()));
@@ -211,13 +236,11 @@ class ApplicationImpl {
 #ifdef HAVE_SUBSONIC
           scrobbler->AddService(make_shared<SubsonicScrobbler>(scrobbler->settings(), app->network(), app->streaming_services()->Service<SubsonicService>(), app));
 #endif
-          return scrobbler;
-        }),
-#ifdef HAVE_MOODBAR
-        moodbar_loader_([app]() { return new MoodbarLoader(app); }),
-        moodbar_controller_([app]() { return new MoodbarController(app->player(), app->moodbar_loader()); }),
+#ifdef HAVE_JELLYFIN
+          scrobbler->AddService(make_shared<JellyfinScrobbler>(scrobbler->settings(), app->network(), app->streaming_services()->Service<JellyfinService>(), app->player(), app->playlist_manager(), app));
 #endif
-        lastfm_import_([app]() { return new LastFMImport(app->network()); })
+          return scrobbler;
+        })
   {}
 
   Lazy<TagReaderClient> tagreader_client_;
@@ -225,10 +248,11 @@ class ApplicationImpl {
   Lazy<TaskManager> task_manager_;
   Lazy<Player> player_;
   Lazy<NetworkAccessManager> network_;
-  Lazy<DeviceFinders> device_finders_;
+  Lazy<CredentialsManager> credentials_manager_;
+  Lazy<AudioDeviceListers> audio_device_listers_;
   Lazy<UrlHandlers> url_handlers_;
   Lazy<DeviceManager> device_manager_;
-  Lazy<CollectionLibrary> collection_;
+  Lazy<CollectionManager> collection_;
   Lazy<PlaylistBackend> playlist_backend_;
   Lazy<PlaylistManager> playlist_manager_;
   Lazy<CoverProviders> cover_providers_;
@@ -237,12 +261,15 @@ class ApplicationImpl {
   Lazy<LyricsProviders> lyrics_providers_;
   Lazy<StreamingServices> streaming_services_;
   Lazy<RadioServices> radio_services_;
-  Lazy<AudioScrobbler> scrobbler_;
 #ifdef HAVE_MOODBAR
   Lazy<MoodbarLoader> moodbar_loader_;
   Lazy<MoodbarController> moodbar_controller_;
 #endif
-  Lazy<LastFMImport> lastfm_import_;
+#ifdef HAVE_WAVEFORM
+  Lazy<WaveformLoader> waveform_loader_;
+  Lazy<WaveformController> waveform_controller_;
+#endif
+  Lazy<AudioScrobbler> scrobbler_;
 
 };
 
@@ -258,7 +285,10 @@ Application::Application(QObject *parent)
     g_thread_ = g_thread_new(nullptr, Application::GLibMainLoopThreadFunc, nullptr);
   }
 
-  device_finders()->Init();
+  // When the database can't be used, nothing else is started, main() shows the error and quits.
+  if (!database()->startup_error().isEmpty()) return;
+
+  audio_device_listers()->Init();
   collection()->Init();
   tagreader_client();
 
@@ -326,14 +356,24 @@ void Application::Exit() {
                  << &*streaming_services()
                  << &*radio_services()->radio_backend();
 
+  // The tagreader exits after the collection, which saves the playcounts, ratings and lyrics deferred for the playing song when exiting.
+  // Reading files is not needed anymore, so a large number of queued reads doesn't delay the writes and exiting.
+  tagreader_client()->AbortReads();
   QObject::connect(&*tagreader_client(), &TagReaderClient::ExitFinished, this, &Application::ExitReceived);
-  tagreader_client()->ExitAsync();
 
-  QObject::connect(&*collection(), &CollectionLibrary::ExitFinished, this, &Application::ExitReceived);
+  QObject::connect(&*collection(), &CollectionManager::ExitFinished, this, &Application::ExitReceived);
   collection()->Exit();
 
+  // The playlists are saved by a timer, save the changes made just before exiting before the playlist backend exits.
+  // Playlists still being restored are saved when they are restored, so the playlist backend exits after that.
   QObject::connect(&*playlist_backend(), &PlaylistBackend::ExitFinished, this, &Application::ExitReceived);
-  playlist_backend()->ExitAsync();
+  if (p_->playlist_manager_) {
+    QObject::connect(&*playlist_manager(), &PlaylistManager::PendingPlaylistsSaved, this, [this]() { playlist_backend()->ExitAsync(); }, Qt::SingleShotConnection);
+    playlist_manager()->SavePendingPlaylistsAsync();
+  }
+  else {
+    playlist_backend()->ExitAsync();
+  }
 
   QObject::connect(&*albumcover_loader(), &AlbumCoverLoader::ExitFinished, this, &Application::ExitReceived);
   albumcover_loader()->ExitAsync();
@@ -357,6 +397,11 @@ void Application::ExitReceived() {
   qLog(Debug) << obj << "successfully exited.";
 
   wait_for_exit_.removeAll(obj);
+
+  if (obj == &*collection()) {
+    tagreader_client()->ExitAsync();
+  }
+
   if (wait_for_exit_.isEmpty()) {
     database()->Close();
     QObject::connect(&*database(), &Database::ExitFinished, this, &Application::ExitFinished);
@@ -370,10 +415,11 @@ SharedPtr<Database> Application::database() const { return p_->database_.ptr(); 
 SharedPtr<TaskManager> Application::task_manager() const { return p_->task_manager_.ptr(); }
 SharedPtr<Player> Application::player() const { return p_->player_.ptr(); }
 SharedPtr<NetworkAccessManager> Application::network() const { return p_->network_.ptr(); }
-SharedPtr<DeviceFinders> Application::device_finders() const { return p_->device_finders_.ptr(); }
+SharedPtr<CredentialsManager> Application::credentials_manager() const { return p_->credentials_manager_.ptr(); }
+SharedPtr<AudioDeviceListers> Application::audio_device_listers() const { return p_->audio_device_listers_.ptr(); }
 SharedPtr<UrlHandlers> Application::url_handlers() const { return p_->url_handlers_.ptr(); }
 SharedPtr<DeviceManager> Application::device_manager() const { return p_->device_manager_.ptr(); }
-SharedPtr<CollectionLibrary> Application::collection() const { return p_->collection_.ptr(); }
+SharedPtr<CollectionManager> Application::collection() const { return p_->collection_.ptr(); }
 SharedPtr<CollectionBackend> Application::collection_backend() const { return collection()->backend(); }
 CollectionModel *Application::collection_model() const { return collection()->model(); }
 SharedPtr<AlbumCoverLoader> Application::albumcover_loader() const { return p_->albumcover_loader_.ptr(); }
@@ -384,9 +430,12 @@ SharedPtr<PlaylistBackend> Application::playlist_backend() const { return p_->pl
 SharedPtr<PlaylistManager> Application::playlist_manager() const { return p_->playlist_manager_.ptr(); }
 SharedPtr<StreamingServices> Application::streaming_services() const { return p_->streaming_services_.ptr(); }
 SharedPtr<RadioServices> Application::radio_services() const { return p_->radio_services_.ptr(); }
-SharedPtr<AudioScrobbler> Application::scrobbler() const { return p_->scrobbler_.ptr(); }
-SharedPtr<LastFMImport> Application::lastfm_import() const { return p_->lastfm_import_.ptr(); }
 #ifdef HAVE_MOODBAR
 SharedPtr<MoodbarController> Application::moodbar_controller() const { return p_->moodbar_controller_.ptr(); }
 SharedPtr<MoodbarLoader> Application::moodbar_loader() const { return p_->moodbar_loader_.ptr(); }
 #endif
+#ifdef HAVE_WAVEFORM
+SharedPtr<WaveformController> Application::waveform_controller() const { return p_->waveform_controller_.ptr(); }
+SharedPtr<WaveformLoader> Application::waveform_loader() const { return p_->waveform_loader_.ptr(); }
+#endif
+SharedPtr<AudioScrobbler> Application::scrobbler() const { return p_->scrobbler_.ptr(); }

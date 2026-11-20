@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -100,6 +100,19 @@ void AlbumCoverFetcher::AddRequest(const CoverSearchRequest &req) {
   if (!request_starter_->isActive()) request_starter_->start();
 
   if (active_requests_.size() < kMaxConcurrentRequests) StartRequests();
+
+}
+
+void AlbumCoverFetcher::Cancel(const quint64 request_id) {
+
+  queued_requests_.removeIf([request_id](const CoverSearchRequest &request) { return request.id == request_id; });
+
+  // The search is taken first, so it's not reported if cancelling it finishes it.
+  if (active_requests_.contains(request_id)) {
+    AlbumCoverFetcherSearch *search = active_requests_.take(request_id);
+    search->Cancel();
+    search->deleteLater();
+  }
 
 }
 

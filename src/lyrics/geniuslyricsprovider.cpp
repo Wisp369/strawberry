@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2020-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2020-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -18,11 +18,13 @@
  */
 
 #include "config.h"
+#include "apicredentials.h"
 
 #include <memory>
 
-#include <QApplication>
-#include <QThread>
+#include <QtConcurrentRun>
+#include <QFuture>
+#include <QFutureWatcher>
 #include <QByteArray>
 #include <QVariant>
 #include <QString>
@@ -39,9 +41,12 @@
 #include <QMessageBox>
 
 #include "includes/shared_ptr.h"
+#include "utilities/cryptutils.h"
 #include "core/logging.h"
 #include "core/networkaccessmanager.h"
 #include "core/oauthenticator.h"
+#include "core/settings.h"
+#include "constants/geniussettings.h"
 #include "jsonlyricsprovider.h"
 #include "htmllyricsprovider.h"
 #include "geniuslyricsprovider.h"
@@ -53,15 +58,29 @@ namespace {
 constexpr char kSettingsGroup[] = "GeniusLyrics";
 constexpr char kOAuthAuthorizeUrl[] = "https://api.genius.com/oauth/authorize";
 constexpr char kOAuthAccessTokenUrl[] = "https://api.genius.com/oauth/token";
-constexpr char kOAuthRedirectUrl[] = "http://localhost:63111/";  // Genius does not accept a random port number. This port must match the URL of the ClientID.
+constexpr char kOAuthRedirectUrl[] = "https://oauth.strawberrymusicplayer.org/";
 constexpr char kOAuthScope[] = "me";
 constexpr char kUrlSearch[] = "https://api.genius.com/search/";
-constexpr char kClientIDB64[] = "RUNTNXU4U1VyMU1KUU5hdTZySEZteUxXY2hkanFiY3lfc2JjdXBpNG5WMU9SNUg4dTBZelEtZTZCdFg2dl91SQ==";
-constexpr char kClientSecretB64[] = "VE9pMU9vUjNtTXZ3eFR3YVN0QVRyUjVoUlhVWDI1Ylp5X240eEt1M0ZkYlNwRG5JUnd0LXFFbHdGZkZkRWY2VzJ1S011UnQzM3c2Y3hqY0tVZ3NGN2c=";
+
+QString CompiledClientId() {
+#ifdef GENIUS_CLIENT_ID
+  return Utilities::MaybeDecryptApiCredential(QStringLiteral(GENIUS_CLIENT_ID));
+#else
+  return QString();
+#endif
+}
+
+QString CompiledClientSecret() {
+#ifdef GENIUS_CLIENT_SECRET
+  return Utilities::MaybeDecryptApiCredential(QStringLiteral(GENIUS_CLIENT_SECRET));
+#else
+  return QString();
+#endif
+}
 }  // namespace
 
 GeniusLyricsProvider::GeniusLyricsProvider(const SharedPtr<NetworkAccessManager> network, QObject *parent)
-    : JsonLyricsProvider(u"Genius"_s, true, true, network, parent),
+    : JsonLyricsProvider(u"Genius"_s, true, true, false, network, parent),
       oauth_(new OAuthenticator(network, this)) {
 
   oauth_->set_settings_group(QLatin1String(kSettingsGroup));
@@ -69,15 +88,64 @@ GeniusLyricsProvider::GeniusLyricsProvider(const SharedPtr<NetworkAccessManager>
   oauth_->set_authorize_url(QUrl(QLatin1String(kOAuthAuthorizeUrl)));
   oauth_->set_redirect_url(QUrl(QLatin1String(kOAuthRedirectUrl)));
   oauth_->set_access_token_url(QUrl(QLatin1String(kOAuthAccessTokenUrl)));
-  oauth_->set_client_id(QString::fromLatin1(QByteArray::fromBase64(kClientIDB64)));
-  oauth_->set_client_secret(QString::fromLatin1(QByteArray::fromBase64(kClientSecretB64)));
   oauth_->set_scope(QLatin1String(kOAuthScope));
   oauth_->set_use_local_redirect_server(true);
-  oauth_->set_random_port(false);
+  oauth_->set_port_type(OAuthenticator::PortType::PassInState);
+  oauth_->set_use_pkce(true);
 
   QObject::connect(oauth_, &OAuthenticator::AuthenticationFinished, this, &GeniusLyricsProvider::OAuthFinished);
 
+  GeniusLyricsProvider::ReloadSettings();
   oauth_->LoadSession();
+
+}
+
+bool GeniusLyricsProvider::has_compiled_api_credentials() const {
+#if defined(GENIUS_CLIENT_ID) && defined(GENIUS_CLIENT_SECRET)
+  return true;
+#else
+  return false;
+#endif
+}
+
+bool GeniusLyricsProvider::supports_custom_api_credentials() const {
+  return true;
+}
+
+QString GeniusLyricsProvider::api_credentials_settings_group() const {
+  return QLatin1String(kSettingsGroup);
+}
+
+QString GeniusLyricsProvider::api_credentials_use_custom_key() const {
+  return QLatin1String(GeniusSettings::kUseCustomApiCredentials);
+}
+
+QString GeniusLyricsProvider::api_credentials_id_key() const {
+  return QLatin1String(GeniusSettings::kClientId);
+}
+
+QString GeniusLyricsProvider::api_credentials_secret_key() const {
+  return QLatin1String(GeniusSettings::kClientSecret);
+}
+
+void GeniusLyricsProvider::ReloadSettings() {
+
+  Settings s;
+  s.beginGroup(QLatin1String(kSettingsGroup));
+  const bool use_custom_api_credentials = !has_compiled_api_credentials() || s.value(GeniusSettings::kUseCustomApiCredentials, false).toBool();
+  const QString client_id = use_custom_api_credentials ? s.value(GeniusSettings::kClientId).toString() : CompiledClientId();
+  const QString client_secret = use_custom_api_credentials ? s.value(GeniusSettings::kClientSecret).toString() : CompiledClientSecret();
+  s.endGroup();
+
+  const bool api_credentials_changed = api_credentials_initialized_ && (client_id != client_id_ || client_secret != client_secret_);
+  client_id_ = client_id;
+  client_secret_ = client_secret;
+  oauth_->set_client_id(client_id_);
+  oauth_->set_client_secret(client_secret_);
+  if (api_credentials_changed || client_id_.isEmpty() || client_secret_.isEmpty()) {
+    oauth_->ClearSession();
+  }
+  api_credentials_initialized_ = true;
 
 }
 
@@ -95,6 +163,14 @@ bool GeniusLyricsProvider::use_authorization_header() const {
 
 void GeniusLyricsProvider::Authenticate() {
 
+  if (client_id_.isEmpty() || client_secret_.isEmpty()) {
+    const QString error = tr("Missing Genius client ID and/or client secret");
+    qLog(Error) << error;
+    Q_EMIT AuthenticationFailure(error);
+    Q_EMIT AuthenticationComplete(false, error);
+    return;
+  }
+
   oauth_->Authenticate();
 
 }
@@ -111,7 +187,9 @@ QByteArray GeniusLyricsProvider::authorization_header() const {
 
 }
 
-void GeniusLyricsProvider::OAuthFinished(const bool success, const QString &error) {
+void GeniusLyricsProvider::OAuthFinished(const bool success, const QString &error, const bool invalid_grant) {
+
+  Q_UNUSED(invalid_grant);
 
   if (success) {
     qLog(Debug) << "Genius: Authentication was successful.";
@@ -128,7 +206,11 @@ void GeniusLyricsProvider::OAuthFinished(const bool success, const QString &erro
 
 void GeniusLyricsProvider::StartSearch(const int id, const LyricsSearchRequest &request) {
 
-  Q_ASSERT(QThread::currentThread() != qApp->thread());
+  if (client_id_.isEmpty() || client_secret_.isEmpty()) {
+    Error(tr("Missing Genius client ID and/or client secret"));
+    EndSearch(id, request);
+    return;
+  }
 
   if (!authenticated()) {
     EndSearch(id, request);
@@ -153,7 +235,7 @@ void GeniusLyricsProvider::StartSearch(const int id, const LyricsSearchRequest &
 GeniusLyricsProvider::JsonObjectResult GeniusLyricsProvider::ParseJsonObject(QNetworkReply *reply) {
 
   if (reply->error() != QNetworkReply::NoError && reply->error() < 200) {
-    return JsonObjectResult(ErrorCode::NetworkError, QStringLiteral("%1 (%2)").arg(reply->errorString()).arg(reply->error()));
+    return JsonObjectResult(ErrorCode::NetworkError, QStringLiteral("%1 (%2)").arg(reply->errorString(), QString::number(reply->error())));
   }
 
   JsonObjectResult result(ErrorCode::Success);
@@ -196,7 +278,7 @@ GeniusLyricsProvider::JsonObjectResult GeniusLyricsProvider::ParseJsonObject(QNe
   if (result.error_code != ErrorCode::APIError) {
     if (reply->error() != QNetworkReply::NoError) {
       result.error_code = ErrorCode::NetworkError;
-      result.error_message = QStringLiteral("%1 (%2)").arg(reply->errorString()).arg(reply->error());
+      result.error_message = QStringLiteral("%1 (%2)").arg(reply->errorString(), QString::number(reply->error()));
     }
     else if (result.http_status_code != 200) {
       result.error_code = ErrorCode::HttpError;
@@ -213,8 +295,6 @@ GeniusLyricsProvider::JsonObjectResult GeniusLyricsProvider::ParseJsonObject(QNe
 }
 
 void GeniusLyricsProvider::HandleSearchReply(QNetworkReply *reply, const int id) {
-
-  Q_ASSERT(QThread::currentThread() != qApp->thread());
 
   if (!replies_.contains(reply)) return;
   replies_.removeAll(reply);
@@ -333,8 +413,6 @@ void GeniusLyricsProvider::HandleSearchReply(QNetworkReply *reply, const int id)
 
 void GeniusLyricsProvider::HandleLyricReply(QNetworkReply *reply, const int search_id, const QUrl &url) {
 
-  Q_ASSERT(QThread::currentThread() != qApp->thread());
-
   if (!replies_.contains(reply)) return;
   replies_.removeAll(reply);
   QObject::disconnect(reply, nullptr, this, nullptr);
@@ -350,12 +428,14 @@ void GeniusLyricsProvider::HandleLyricReply(QNetworkReply *reply, const int sear
   const GeniusLyricsLyricContext lyric = search->requests_lyric_.value(url);
 
   if (reply->error() != QNetworkReply::NoError) {
-    Error(QStringLiteral("%1 (%2)").arg(reply->errorString()).arg(reply->error()));
+    Error(QStringLiteral("%1 (%2)").arg(reply->errorString(), QString::number(reply->error())));
+    reply->readAll();  // QTBUG-135641
     EndSearch(search, lyric);
     return;
   }
   if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
     Error(QStringLiteral("Received HTTP code %1").arg(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()));
+    reply->readAll();  // QTBUG-135641
     EndSearch(search, lyric);
     return;
   }
@@ -370,22 +450,30 @@ void GeniusLyricsProvider::HandleLyricReply(QNetworkReply *reply, const int sear
   static const QRegularExpression start_tag(u"<div[^>]*>"_s);
   static const QRegularExpression end_tag(u"<\\/div>"_s);
   static const QRegularExpression lyrics_start(u"<div data-lyrics-container=[^>]+>"_s);
-
-  static const QRegularExpression regex_html_tag_span_trans(u"<span class=\"LyricsHeader__Translations[^>]*>[^<]*</span>"_s);
-  static const QRegularExpression regex_html_tag_div_ellipsis(u"<div class=\"LyricsHeader__TextEllipsis[^>]*>[^<]*</div>"_s);
-  static const QRegularExpression regex_html_tag_span_contribs(u"<span class=\"ContributorsCreditSong__Contributors[^>]*>[^<]*</span>"_s);
-  static const QRegularExpression regex_html_tag_div_bio(u"<div class=\"SongBioPreview__Container[^>]*>.*?</div>"_s);
+  static const QRegularExpression regex_html_lyrics_header(uR"((?(DEFINE)(?<balanced><div\b[^>]*>(?:[^<]++|<(?!/?div\b)|(?&balanced))*</div>))<div\b[^>]*class="LyricsHeader__Container[^"]*"[^>]*>(?:[^<]++|<(?!/?div\b)|(?&balanced))*</div>)"_s);
   static const QRegularExpression regex_html_tag_h2(u"<h2 [^>]*>[^<]*</h2>"_s);
-  static const QList<QRegularExpression> regex_removes{ regex_html_tag_span_trans, regex_html_tag_div_ellipsis, regex_html_tag_span_contribs, regex_html_tag_div_bio, regex_html_tag_h2 };
+  static const QList<QRegularExpression> regex_removes{ regex_html_lyrics_header, regex_html_tag_h2 };
 
-  const QString lyrics = HtmlLyricsProvider::ParseLyricsFromHTML(QString::fromUtf8(data), start_tag, end_tag, lyrics_start, true, regex_removes);
+   QFutureWatcher<QString> *watcher = new QFutureWatcher<QString>(this);
+  QObject::connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, search, lyric]() {
+    ParseLyricsFromHTMLFinished(watcher, search, lyric);
+  });
+  watcher->setFuture(QtConcurrent::run([content = QString::fromUtf8(data)]() {
+    return HtmlLyricsProvider::ParseLyricsFromHTML(content, start_tag, end_tag, lyrics_start, true, regex_removes);
+  }));
+
+}
+
+void GeniusLyricsProvider::ParseLyricsFromHTMLFinished(QFutureWatcher<QString> *watcher, GeniusLyricsSearchContextPtr search, const GeniusLyricsLyricContext &lyric) {
+
+  watcher->deleteLater();
+  const QString lyrics = watcher->result();
   if (!lyrics.isEmpty()) {
     LyricsSearchResult result(lyrics);
     result.artist = lyric.artist;
     result.title = lyric.title;
     search->results.append(result);
   }
-
   EndSearch(search, lyric);
 
 }
@@ -395,7 +483,7 @@ void GeniusLyricsProvider::EndSearch(GeniusLyricsSearchContextPtr search, const 
   if (search->requests_lyric_.contains(lyric.url)) {
     search->requests_lyric_.remove(lyric.url);
   }
-  if (search->requests_lyric_.count() == 0) {
+  if (search->requests_lyric_.size() == 0) {
     requests_search_.remove(search->id);
     EndSearch(search->id, search->request, search->results);
   }

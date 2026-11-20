@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -28,6 +28,7 @@
 
 #include <QObject>
 #include <QtGlobal>
+#include <QtAlgorithms>
 #include <QtConcurrentRun>
 #include <QThread>
 #include <QMutex>
@@ -38,6 +39,7 @@
 #include <QIODevice>
 #include <QList>
 #include <QSet>
+#include <QHash>
 #include <QMap>
 #include <QMetaType>
 #include <QVariant>
@@ -48,6 +50,7 @@
 #include <QChar>
 #include <QRegularExpression>
 #include <QPixmapCache>
+#include <QGuiApplication>
 #include <QNetworkDiskCache>
 #include <QSettings>
 #include <QTimer>
@@ -61,7 +64,7 @@
 #include "core/iconloader.h"
 #include "core/settings.h"
 #include "core/songmimedata.h"
-#include "collectionfilteroptions.h"
+#include "core/scopedflag.h"
 #include "collectionquery.h"
 #include "collectionbackend.h"
 #include "collectiondirectorymodel.h"
@@ -90,12 +93,15 @@ CollectionModel::CollectionModel(const SharedPtr<CollectionBackend> backend, con
       dir_model_(new CollectionDirectoryModel(backend, this)),
       filter_(new CollectionFilter(this)),
       timer_update_(new QTimer(this)),
+      pixmap_no_cover_device_pixel_ratio_(0),
       icon_artist_(IconLoader::Load(u"folder-sound"_s)),
       use_disk_cache_(false),
       total_song_count_(0),
       total_artist_count_(0),
       total_album_count_(0),
       loading_(false),
+      bulk_mode_(false),
+      filter_update_pending_(false),
       icon_disk_cache_(new QNetworkDiskCache(this)) {
 
   setObjectName(backend_->source() == Song::Source::Collection ? QLatin1String(QObject::metaObject()->className()) : QStringLiteral("%1%2").arg(Song::DescriptionForSource(backend_->source()), QLatin1String(QObject::metaObject()->className())));
@@ -108,11 +114,7 @@ CollectionModel::CollectionModel(const SharedPtr<CollectionBackend> backend, con
     QObject::connect(&*albumcover_loader_, &AlbumCoverLoader::AlbumCoverLoaded, this, &CollectionModel::AlbumCoverLoaded);
   }
 
-  QIcon nocover = IconLoader::Load(u"cdcase"_s);
-  if (!nocover.isNull()) {
-    QList<QSize> nocover_sizes = nocover.availableSizes();
-    pixmap_no_cover_ = nocover.pixmap(nocover_sizes.last()).scaled(kPrettyCoverSize, kPrettyCoverSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-  }
+  NoCoverPixmap();
 
   icon_disk_cache_->setCacheDirectory(StandardPaths::WritableLocation(StandardPaths::StandardLocation::CacheLocation) + u'/' + QLatin1String(kPixmapDiskCacheDir) + u'-' + Song::TextForSource(backend_->source()));
 
@@ -125,6 +127,7 @@ CollectionModel::CollectionModel(const SharedPtr<CollectionBackend> backend, con
   QObject::connect(&*backend_, &CollectionBackend::TotalAlbumCountUpdated, this, &CollectionModel::TotalAlbumCountUpdatedSlot);
   QObject::connect(&*backend_, &CollectionBackend::SongsStatisticsChanged, this, &CollectionModel::AddReAddOrUpdate);
   QObject::connect(&*backend_, &CollectionBackend::SongsRatingChanged, this, &CollectionModel::AddReAddOrUpdate);
+  QObject::connect(&*backend_, &CollectionBackend::SongsLyricsChanged, this, &CollectionModel::AddReAddOrUpdate);
 
   backend_->UpdateTotalSongCountAsync();
   backend_->UpdateTotalArtistCountAsync();
@@ -191,9 +194,11 @@ void CollectionModel::ResetInternal() {
 
   loading_ = true;
 
+  // Begin the reset before switching to the new options, so the items that are about to be removed are still described with the options they were built with.
+  BeginReset();
+
   options_active_ = options_current_;
 
-  BeginReset();
   // Show a loading indicator in the model.
   CollectionItem *loading = new CollectionItem(CollectionItem::Type::LoadingIndicator, root_);
   loading->display_text = tr("Loading...");
@@ -203,18 +208,27 @@ void CollectionModel::ResetInternal() {
 
 }
 
+QModelIndex CollectionModel::IndexOfSong(const int song_id) const {
+
+  const QMap<int, CollectionItem*>::const_iterator it = song_nodes_.constFind(song_id);
+  if (it == song_nodes_.constEnd()) return QModelIndex();
+
+  return ItemToIndex(it.value());
+
+}
+
 void CollectionModel::ReloadSettings() {
 
   Settings settings;
   settings.beginGroup(CollectionSettings::kSettingsGroup);
-  const bool show_pretty_covers = settings.value(CollectionSettings::kPrettyCovers, true).toBool();
-  const bool show_dividers = settings.value(CollectionSettings::kShowDividers, true).toBool();
-  const bool show_various_artists = settings.value(CollectionSettings::kVariousArtists, true).toBool();
-  const bool sort_skip_articles_for_artists = settings.value(CollectionSettings::kSkipArticlesForArtists, true).toBool();
-  const bool sort_skip_articles_for_albums = settings.value(CollectionSettings::kSkipArticlesForAlbums, false).toBool();
-  const bool use_sort_tags = settings.value(CollectionSettings::kUseSortTags, true).toBool();
+  const bool show_pretty_covers = settings.value(CollectionSettings::kPrettyCovers, CollectionSettings::kDefaultPrettyCovers).toBool();
+  const bool show_dividers = settings.value(CollectionSettings::kShowDividers, CollectionSettings::kDefaultShowDividers).toBool();
+  const bool show_various_artists = settings.value(CollectionSettings::kVariousArtists, CollectionSettings::kDefaultVariousArtists).toBool();
+  const bool sort_skip_articles_for_artists = settings.value(CollectionSettings::kSkipArticlesForArtists, CollectionSettings::kDefaultSkipArticlesForArtists).toBool();
+  const bool sort_skip_articles_for_albums = settings.value(CollectionSettings::kSkipArticlesForAlbums, CollectionSettings::kDefaultSkipArticlesForAlbums).toBool();
+  const bool use_sort_tags = settings.value(CollectionSettings::kUseSortTags, CollectionSettings::kDefaultUseSortTags).toBool();
 
-  use_disk_cache_ = settings.value(CollectionSettings::kSettingsDiskCacheEnable, false).toBool();
+  use_disk_cache_ = settings.value(CollectionSettings::kSettingsDiskCacheEnable, CollectionSettings::kDefaultSettingsDiskCacheEnable).toBool();
   QPixmapCache::setCacheLimit(static_cast<int>(MaximumCacheSize(&settings, CollectionSettings::kSettingsCacheSize, CollectionSettings::kSettingsCacheSizeUnit, CollectionSettings::kSettingsCacheSizeDefault) / 1024));
   if (icon_disk_cache_) {
     icon_disk_cache_->setMaximumCacheSize(MaximumCacheSize(&settings, CollectionSettings::kSettingsDiskCacheSize, CollectionSettings::kSettingsDiskCacheSizeUnit, CollectionSettings::kSettingsDiskCacheSizeDefault));
@@ -255,33 +269,6 @@ void CollectionModel::SetGroupBy(const Grouping g, const std::optional<bool> sep
   ScheduleReset();
 
   Q_EMIT GroupingChanged(g, options_current_.separate_albums_by_grouping);
-
-}
-
-void CollectionModel::SetFilterMode(const CollectionFilterOptions::FilterMode filter_mode) {
-
-  if (options_current_.filter_options.filter_mode() != filter_mode) {
-    options_current_.filter_options.set_filter_mode(filter_mode);
-    ScheduleReset();
-  }
-
-}
-
-void CollectionModel::SetFilterMaxAge(const int filter_max_age) {
-
-  if (options_current_.filter_options.max_age() != filter_max_age) {
-    options_current_.filter_options.set_max_age(filter_max_age);
-    ScheduleReset();
-  }
-
-}
-
-void CollectionModel::SetFilterMinRating(const float filter_min_rating) {
-
-  if (options_current_.filter_options.min_rating() != filter_min_rating) {
-    options_current_.filter_options.set_min_rating(filter_min_rating);
-    ScheduleReset();
-  }
 
 }
 
@@ -334,9 +321,6 @@ QVariant CollectionModel::data(CollectionItem *item, const int role) const {
 
     case Role_ContainerKey:
       return item->container_key;
-
-    case Role_Artist:
-      return item->metadata.artist();
 
     case Role_Editable:{
       if (item->type == CollectionItem::Type::Container) {
@@ -439,7 +423,8 @@ void CollectionModel::ScheduleUpdate(const CollectionModelUpdate::Type type, con
 
 void CollectionModel::ScheduleReset() {
 
-  if (!updates_.isEmpty() && updates_.constFirst().type == CollectionModelUpdate::Type::Reset) return;
+  // Only a reset last in the queue can be used for this one, updates queued after a reset contain older songs than it loads, and need a new reset after them.
+  if (!updates_.isEmpty() && updates_.constLast().type == CollectionModelUpdate::Type::Reset) return;
 
   ScheduleUpdate(CollectionModelUpdate::Type::Reset);
 
@@ -448,12 +433,6 @@ void CollectionModel::ScheduleReset() {
 void CollectionModel::ScheduleAddSongs(const SongList &songs) {
 
   ScheduleUpdate(CollectionModelUpdate::Type::Add, songs);
-
-}
-
-void CollectionModel::ScheduleUpdateSongs(const SongList &songs) {
-
-  ScheduleUpdate(CollectionModelUpdate::Type::Update, songs);
 
 }
 
@@ -470,11 +449,130 @@ void CollectionModel::ProcessUpdate() {
     return;
   }
 
-  const CollectionModelUpdate update = updates_.dequeue();
+  // Bulk-update threshold, measured in PENDING SONGS (not queue entries: the queue is just an artifact of 400-song chunking, so a queue-length test would trip on a handful of tiny updates yet miss one large one).
+  // Above this many pending songs we drain the queued run in one layout-change transaction, suppressing the per-row begin/end{Insert,Remove}Rows (and dataChanged) signals.
+  // Without this, every per-row signal makes an attached QTreeView rebuild its internal item bookkeeping (and a QSortFilterProxyModel re-evaluate filterAcceptsRow);
+  // when a large streaming-service metadata batch fans out into thousands of remove/add pairs the cost is O(rows) per signal and the UI freezes.
+  // A single layoutAboutToBeChanged/layoutChanged pair collapses it into one relayout, and unlike a model reset it keeps view state alive:
+  // persistent indexes are remapped by item identity below, so selection, scroll position and expanded containers survive.
+  // The hang is view-driven, not filter-driven, so this is deliberately NOT gated on an active filter. The value is a tunable heuristic.
+  constexpr int kBulkUpdateSongThreshold = 1000;
+
+  // Count only up to the first Reset: the bulk drain below stops there, so songs queued behind a Reset belong to a later tick and must not pull this run over the threshold.
+  int pending_songs = 0;
+  for (const CollectionModelUpdate &update : std::as_const(updates_)) {
+    if (update.type == CollectionModelUpdate::Type::Reset) break;
+    pending_songs += static_cast<int>(update.songs.count());
+  }
+
+  // A Reset carries its own begin/endResetModel transaction (asynchronously, via the SQL reload) and raises loading_, after which the *Internal handlers early-return.
+  // It must therefore never be folded into a bulk transaction: the unconditional dequeue below would otherwise drop every update queued behind it.
+  // Dispatch a leading Reset on its own, and stop a bulk drain as soon as one surfaces so it is handled on the next tick.
+  if (updates_.constFirst().type == CollectionModelUpdate::Type::Reset) {
+    DispatchUpdate(updates_.dequeue());
+  }
+  else if (pending_songs >= kBulkUpdateSongThreshold) {
+    // Identities must be captured after layoutAboutToBeChanged: attached views and proxies create their own persistent indexes in their slots,
+    // and those have to be in persistentIndexList() so they get remapped too.
+    Q_EMIT layoutAboutToBeChanged();
+    const QModelIndexList old_persistent_indexes = persistentIndexList();
+    QList<ItemIdentity> identities;
+    identities.reserve(old_persistent_indexes.count());
+    for (const QModelIndex &old_idx : old_persistent_indexes) {
+      identities << CaptureItemIdentity(old_idx);
+    }
+    {
+      // Scoped so bulk_mode_ cannot get stuck on if a dispatch returns early inside the transaction.
+      ScopedFlag bulk(bulk_mode_);
+      while (!updates_.isEmpty() && updates_.constFirst().type != CollectionModelUpdate::Type::Reset) {
+        DispatchUpdate(updates_.dequeue());
+      }
+    }
+    QModelIndexList new_persistent_indexes;
+    new_persistent_indexes.reserve(old_persistent_indexes.count());
+    for (const ItemIdentity &identity : std::as_const(identities)) {
+      new_persistent_indexes << ResolveItemIdentity(identity);
+    }
+    changePersistentIndexList(old_persistent_indexes, new_persistent_indexes);
+    Q_EMIT layoutChanged();
+  }
+  else {
+    DispatchUpdate(updates_.dequeue());
+  }
 
   if (updates_.isEmpty()) {
     timer_update_->stop();
+    // Most updates are changes of the statistics, which aren't used by the filters, so don't go through all songs for these.
+    if (filter_update_pending_) {
+      filter_update_pending_ = false;
+      filter_->SongsChanged();
+    }
   }
+
+}
+
+CollectionModel::ItemIdentity CollectionModel::CaptureItemIdentity(const QModelIndex &idx) const {
+
+  if (!idx.isValid()) return ItemIdentity();
+
+  CollectionItem *item = IndexToItem(idx);
+  if (!item || !item->parent) return ItemIdentity();
+
+  ItemIdentity identity;
+  identity.type = item->type;
+  switch (item->type) {
+    case CollectionItem::Type::Song:
+      identity.song_id = item->metadata.id();
+      break;
+    case CollectionItem::Type::Container:
+      if (IsCompilationArtistNode(item)) {
+        identity.compilation_artist = true;
+        identity.compilation_artist_parent_is_root = item->parent == root_;
+        if (!identity.compilation_artist_parent_is_root) {
+          identity.container_level = item->parent->container_level;
+          identity.container_key = item->parent->container_key;
+        }
+      }
+      else {
+        identity.container_level = item->container_level;
+        identity.container_key = item->container_key;
+      }
+      break;
+    case CollectionItem::Type::Divider:
+      identity.container_key = item->container_key;
+      break;
+    default:
+      break;
+  }
+
+  return identity;
+
+}
+
+QModelIndex CollectionModel::ResolveItemIdentity(const ItemIdentity &identity) const {
+
+  switch (identity.type) {
+    case CollectionItem::Type::Song:
+      if (!song_nodes_.contains(identity.song_id)) return QModelIndex();
+      return ItemToIndex(song_nodes_.value(identity.song_id));
+    case CollectionItem::Type::Container:
+      if (identity.compilation_artist) {
+        // A compilation-artist node nested under another compilation-artist node has no entry in container_nodes_ and resolves to invalid.
+        CollectionItem *new_parent = identity.compilation_artist_parent_is_root ? root_ : (identity.container_level >= 0 && identity.container_level <= 2 ? container_nodes_[identity.container_level].value(identity.container_key) : nullptr);
+        return new_parent ? ItemToIndex(new_parent->compilation_artist_node_) : QModelIndex();
+      }
+      if (identity.container_level < 0 || identity.container_level > 2 || !container_nodes_[identity.container_level].contains(identity.container_key)) return QModelIndex();
+      return ItemToIndex(container_nodes_[identity.container_level].value(identity.container_key));
+    case CollectionItem::Type::Divider:
+      if (!divider_nodes_.contains(identity.container_key)) return QModelIndex();
+      return ItemToIndex(divider_nodes_.value(identity.container_key));
+    default:
+      return QModelIndex();
+  }
+
+}
+
+void CollectionModel::DispatchUpdate(const CollectionModelUpdate &update) {
 
   switch (update.type) {
     case CollectionModelUpdate::Type::Reset:
@@ -534,14 +632,17 @@ void CollectionModel::AddReAddOrUpdateSongsInternal(const SongList &songs) {
       songs_added << new_song;
     }
     else {
-      qLog(Debug) << "Container key for" << new_song.id() << new_song.PrettyTitleWithArtist() << "is uchanged, only updating song metadata.";
+      qLog(Debug) << "Container key for" << new_song.id() << new_song.PrettyTitleWithArtist() << "is unchanged, only updating song metadata.";
       songs_updated << new_song;
     }
   }
 
-  ScheduleRemoveSongs(songs_removed);
-  ScheduleUpdateSongs(songs_updated);
-  ScheduleAddSongs(songs_added);
+  // Apply the derived changes now instead of re-queuing them.
+  // Re-queuing appended them to the back of updates_, so when this ran inside a bulk transaction the surrounding layout-change transaction wrapped no tree mutation at all (an empty relayout) and the real work landed in a *second* transaction one tick later — wasting a relayout.
+  // It also let those changes fall behind a queued Reset and be lost. Removing first keeps re-added songs (same id, new container) from being skipped.
+  RemoveSongsInternal(songs_removed);
+  UpdateSongsInternal(songs_updated);
+  AddSongsInternal(songs_added);
 
 }
 
@@ -549,15 +650,19 @@ void CollectionModel::AddSongsInternal(const SongList &songs) {
 
   if (loading_) return;
 
+  // First pass: resolve the final container for every song, creating any intermediate container/compilation-artist nodes as needed.
+  // Outside a bulk transaction those container creations emit their own beginInsertRows pair, but only when a new artist/album first appears (rare);
+  // in bulk_mode_ they are suppressed and collapse into the surrounding layout change.
+  QHash<CollectionItem*, SongList> songs_by_container;
+  QList<CollectionItem*> insertion_order;
   for (const Song &song : songs) {
-
-    // Sanity check to make sure we don't add songs that are outside the user's filter
-    if (!options_active_.filter_options.Matches(song)) continue;
 
     if (song_nodes_.contains(song.id())) {
       qLog(Debug) << song.id() << song.title() << "already exists, skipping";
       continue;
     }
+
+    filter_update_pending_ = true;
 
     // Before we can add each song we need to make sure the required container items already exist in the tree.
     // These depend on which "group by" settings the user has on the collection.
@@ -581,14 +686,32 @@ void CollectionModel::AddSongsInternal(const SongList &songs) {
         if (!container_key.isEmpty()) container_key.append(u'-');
         container_key.append(ContainerKey(group_by, song, has_unique_album_identifier));
         if (container_nodes_[i].contains(container_key)) {
-          container = container_nodes_[i][container_key];
+          container = container_nodes_[i].value(container_key);
         }
         else {
           container = CreateContainerItem(group_by, i, container_key, song, container);
         }
       }
     }
-    CreateSongItem(song, container);
+    if (!songs_by_container.contains(container)) insertion_order << container;
+    songs_by_container[container] << song;
+  }
+
+  // Second pass: bulk-insert all songs belonging to the same container in a single beginInsertRows/endInsertRows pair.
+  // Each pair triggers CollectionFilter::filterAcceptsRow re-evaluation across the proxy,
+  // so collapsing thousands of per-song inserts into a per-container handful is what keeps the UI responsive on large metadata batches.
+  for (CollectionItem *container : std::as_const(insertion_order)) {
+    const SongList &container_songs = songs_by_container.value(container);
+    const int first = static_cast<int>(container->children.count());
+    const int last = first + static_cast<int>(container_songs.count()) - 1;
+
+    if (!bulk_mode_) beginInsertRows(ItemToIndex(container), first, last);
+    for (const Song &song : container_songs) {
+      CollectionItem *item = new CollectionItem(CollectionItem::Type::Song, container);
+      SetSongItemData(item, song);
+      song_nodes_.insert(song.id(), item);
+    }
+    if (!bulk_mode_) endInsertRows();
   }
 
 }
@@ -608,6 +731,9 @@ void CollectionModel::UpdateSongsInternal(const SongList &songs) {
     const Song &old_song = item->metadata;
     const bool song_title_data_changed = IsSongTitleDataChanged(old_song, new_song);
     const bool art_changed = !old_song.IsArtEqual(new_song);
+    // The filter decides again if the song is shown when it's informed of the change.
+    const bool filter_data_changed = old_song.rating() != new_song.rating() || old_song.ctime() != new_song.ctime() || old_song.artist() != new_song.artist() || old_song.album() != new_song.album() || old_song.title() != new_song.title() || old_song.unavailable() != new_song.unavailable();
+    if (filter_data_changed) filter_update_pending_ = true;
     SetSongItemData(item, new_song);
     if (art_changed) {
       for (CollectionItem *parent = item->parent; parent != root_; parent = parent->parent) {
@@ -616,11 +742,11 @@ void CollectionModel::UpdateSongsInternal(const SongList &songs) {
         }
       }
     }
-    if (song_title_data_changed) {
+    if (song_title_data_changed || filter_data_changed) {
       qLog(Debug) << "Song metadata and title for" << new_song.id() << new_song.PrettyTitleWithArtist() << "changed, informing model";
       const QModelIndex idx = ItemToIndex(item);
       if (!idx.isValid()) continue;
-      Q_EMIT dataChanged(idx, idx);
+      if (!bulk_mode_) Q_EMIT dataChanged(idx, idx);
     }
     else {
       qLog(Debug) << "Song metadata for" << new_song.id() << new_song.PrettyTitleWithArtist() << "changed";
@@ -630,7 +756,7 @@ void CollectionModel::UpdateSongsInternal(const SongList &songs) {
   for (CollectionItem *item : std::as_const(album_parents)) {
     ClearItemPixmapCache(item);
     const QModelIndex idx = ItemToIndex(item);
-    if (idx.isValid()) {
+    if (idx.isValid() && !bulk_mode_) {
       Q_EMIT dataChanged(idx, idx);
     }
   }
@@ -641,29 +767,32 @@ void CollectionModel::RemoveSongsInternal(const SongList &songs) {
 
   if (loading_) return;
 
-  // Delete the actual song nodes first, keeping track of each parent so we might check to see if they're empty later.
+  // Group song nodes to remove by their parent.
+  // Removing siblings one row at a time forces QSortFilterProxyModel to re-evaluate filterAcceptsRow on every endRemoveRows,
+  // which dominates the cost when a collection filter is active and a streaming service emits a large metadata batch.
+  // RemoveSiblingNodes() collapses contiguous rows under each parent into a single beginRemoveRows/endRemoveRows pair so the proxy refreshes once.
+  QHash<CollectionItem*, QList<CollectionItem*>> nodes_by_parent;
   QSet<CollectionItem*> parents;
   for (const Song &song : songs) {
+    if (!song_nodes_.contains(song.id())) continue;
+    filter_update_pending_ = true;
+    CollectionItem *node = song_nodes_.take(song.id());
+    nodes_by_parent[node->parent] << node;
+    if (node->parent != root_) parents << node->parent;
+  }
 
-    if (song_nodes_.contains(song.id())) {
-      CollectionItem *node = song_nodes_.value(song.id());
-
-      if (node->parent != root_) parents << node->parent;
-
-      beginRemoveRows(ItemToIndex(node->parent), node->row, node->row);
-      node->parent->Delete(node->row);
-      song_nodes_.remove(song.id());
-      endRemoveRows();
-
-    }
+  for (auto it = nodes_by_parent.cbegin(); it != nodes_by_parent.cend(); ++it) {
+    RemoveSiblingNodes(it.key(), it.value());
   }
 
   // Now delete empty parents
   QSet<QString> divider_keys;
   while (!parents.isEmpty()) {
+    // Same grouping trick as above: collect empty parents by their parent so we can drop them in contiguous-row batches per grandparent.
+    QHash<CollectionItem*, QList<CollectionItem*>> empty_by_grandparent;
     // Since we are going to remove elements from the container, we need a copy to iterate over.
     // If we iterate over the original, the behavior will be undefined.
-    QSet<CollectionItem*> parents_copy = parents;
+    const QSet<CollectionItem*> parents_copy = parents;
     for (CollectionItem *node : parents_copy) {
       parents.remove(node);
       if (node->children.count() != 0) continue;
@@ -671,9 +800,10 @@ void CollectionModel::RemoveSongsInternal(const SongList &songs) {
       // Consider its parent for the next round
       if (node->parent != root_) parents << node->parent;
 
-      // Maybe consider its divider node
-      if (node->container_level == 0) {
-        divider_keys << DividerKey(options_active_.group_by[0], node->metadata, node->sort_text);
+      // Maybe consider its divider node.
+      // Use the key captured at creation: a container's own metadata is never populated, so recomputing DividerKey here would be wrong for group-bys that derive the key from song fields (e.g. year/samplerate), leaving the divider orphaned.
+      if (node->container_level == 0 && !node->divider_key.isEmpty()) {
+        divider_keys << node->divider_key;
       }
 
       // Special case the Various Artists node
@@ -686,29 +816,80 @@ void CollectionModel::RemoveSongsInternal(const SongList &songs) {
 
       ClearItemPixmapCache(node);
 
-      // It was empty - delete it
-      beginRemoveRows(ItemToIndex(node->parent), node->row, node->row);
-      node->parent->Delete(node->row);
-      endRemoveRows();
+      empty_by_grandparent[node->parent] << node;
+    }
+
+    for (auto it = empty_by_grandparent.cbegin(); it != empty_by_grandparent.cend(); ++it) {
+      RemoveSiblingNodes(it.key(), it.value());
     }
   }
 
-  // Delete empty dividers
+  // Delete empty dividers. Group contiguous rows so we still benefit when many dividers vanish at once (e.g. removing every "A"-prefix artist).
+  QList<CollectionItem*> dead_dividers;
   for (const QString &divider_key : std::as_const(divider_keys)) {
     if (!divider_nodes_.contains(divider_key)) continue;
 
     // Look to see if there are any other items still under this divider
-    QList<CollectionItem *> container_nodes = container_nodes_[0].values();
-    if (std::any_of(container_nodes.begin(), container_nodes.end(), [this, divider_key](CollectionItem *node) { return DividerKey(options_active_.group_by[0], node->metadata, node->sort_text) == divider_key; })) {
+    if (std::any_of(container_nodes_[0].cbegin(), container_nodes_[0].cend(), [divider_key](CollectionItem *node) { return node->divider_key == divider_key; })) {
       continue;
     }
 
-    // Remove the divider
-    const int row = divider_nodes_.value(divider_key)->row;
-    beginRemoveRows(ItemToIndex(root_), row, row);
-    root_->Delete(row);
-    endRemoveRows();
+    dead_dividers << divider_nodes_.value(divider_key);
     divider_nodes_.remove(divider_key);
+  }
+  if (!dead_dividers.isEmpty()) {
+    RemoveSiblingNodes(root_, dead_dividers);
+  }
+
+}
+
+void CollectionModel::RemoveSiblingNodes(CollectionItem *parent, QList<CollectionItem*> nodes) {
+
+  if (bulk_mode_) {
+    // No rows are removed one range at a time in bulk mode, it ends with one layout change, so take all the nodes out in one pass and number the remaining rows once.
+    // Renumbering after each range would go through all the rows after it for each range.
+    const QSet<CollectionItem*> nodes_to_remove(nodes.begin(), nodes.end());
+    QList<CollectionItem*> remaining_children;
+    remaining_children.reserve(parent->children.count() - nodes_to_remove.count());
+    for (CollectionItem *child : std::as_const(parent->children)) {
+      if (nodes_to_remove.contains(child)) {
+        delete child;
+      }
+      else {
+        child->row = static_cast<int>(remaining_children.count());
+        remaining_children << child;
+      }
+    }
+    parent->children = remaining_children;
+    return;
+  }
+
+  // Sort by row descending so each contiguous-range removal doesn't shift later ranges.
+  std::sort(nodes.begin(), nodes.end(), [](CollectionItem *a, CollectionItem *b) {
+    return a->row > b->row;
+  });
+
+  const QModelIndex parent_index = ItemToIndex(parent);
+
+  int i = 0;
+  while (i < nodes.count()) {
+    const int top_row = nodes[i]->row;
+    int run_count = 1;
+    while (i + run_count < nodes.count() && nodes[i + run_count]->row == top_row - run_count) {
+      ++run_count;
+    }
+    const int bottom_row = top_row - run_count + 1;
+
+    // The rows after the range must be numbered right before endRemoveRows(), views and proxies can map their items while handling the removal.
+    beginRemoveRows(parent_index, bottom_row, top_row);
+    qDeleteAll(parent->children.cbegin() + bottom_row, parent->children.cbegin() + top_row + 1);
+    parent->children.remove(bottom_row, run_count);
+    for (int r = bottom_row; r < parent->children.count(); ++r) {
+      parent->children[r]->row = r;
+    }
+    endRemoveRows();
+
+    i += run_count;
   }
 
 }
@@ -725,7 +906,7 @@ CollectionItem *CollectionModel::CreateContainerItem(const GroupBy group_by, con
     }
   }
 
-  beginInsertRows(ItemToIndex(parent), static_cast<int>(parent->children.count()), static_cast<int>(parent->children.count()));
+  if (!bulk_mode_) beginInsertRows(ItemToIndex(parent), static_cast<int>(parent->children.count()), static_cast<int>(parent->children.count()));
 
   CollectionItem *item = new CollectionItem(CollectionItem::Type::Container, parent);
   item->container_level = container_level;
@@ -735,10 +916,11 @@ CollectionItem *CollectionModel::CreateContainerItem(const GroupBy group_by, con
   if (!divider_key.isEmpty()) {
     item->sort_text.prepend(divider_key + QLatin1Char(' '));
   }
+  item->divider_key = divider_key;
 
   container_nodes_[container_level].insert(item->container_key, item);
 
-  endInsertRows();
+  if (!bulk_mode_) endInsertRows();
 
   return item;
 
@@ -746,7 +928,7 @@ CollectionItem *CollectionModel::CreateContainerItem(const GroupBy group_by, con
 
 void CollectionModel::CreateDividerItem(const QString &divider_key, const QString &display_text, CollectionItem *parent) {
 
-  beginInsertRows(ItemToIndex(parent), static_cast<int>(parent->children.count()), static_cast<int>(parent->children.count()));
+  if (!bulk_mode_) beginInsertRows(ItemToIndex(parent), static_cast<int>(parent->children.count()), static_cast<int>(parent->children.count()));
 
   CollectionItem *divider = new CollectionItem(CollectionItem::Type::Divider, root_);
   divider->container_key = divider_key;
@@ -754,19 +936,19 @@ void CollectionModel::CreateDividerItem(const QString &divider_key, const QStrin
   divider->sort_text = divider_key + "  "_L1;
   divider_nodes_[divider_key] = divider;
 
-  endInsertRows();
+  if (!bulk_mode_) endInsertRows();
 
 }
 
 void CollectionModel::CreateSongItem(const Song &song, CollectionItem *parent) {
 
-  beginInsertRows(ItemToIndex(parent), static_cast<int>(parent->children.count()), static_cast<int>(parent->children.count()));
+  if (!bulk_mode_) beginInsertRows(ItemToIndex(parent), static_cast<int>(parent->children.count()), static_cast<int>(parent->children.count()));
 
   CollectionItem *item = new CollectionItem(CollectionItem::Type::Song, parent);
   SetSongItemData(item, song);
   song_nodes_.insert(song.id(), item);
 
-  endInsertRows();
+  if (!bulk_mode_) endInsertRows();
 
 }
 
@@ -782,7 +964,7 @@ CollectionItem *CollectionModel::CreateCompilationArtistNode(CollectionItem *par
 
   Q_ASSERT(parent->compilation_artist_node_ == nullptr);
 
-  beginInsertRows(ItemToIndex(parent), static_cast<int>(parent->children.count()), static_cast<int>(parent->children.count()));
+  if (!bulk_mode_) beginInsertRows(ItemToIndex(parent), static_cast<int>(parent->children.count()), static_cast<int>(parent->children.count()));
 
   parent->compilation_artist_node_ = new CollectionItem(CollectionItem::Type::Container, parent);
   parent->compilation_artist_node_->compilation_artist_node_ = nullptr;
@@ -792,7 +974,7 @@ CollectionItem *CollectionModel::CreateCompilationArtistNode(CollectionItem *par
   parent->compilation_artist_node_->sort_text = " various"_L1;
   parent->compilation_artist_node_->container_level = parent->container_level + 1;
 
-  endInsertRows();
+  if (!bulk_mode_) endInsertRows();
 
   return parent->compilation_artist_node_;
 
@@ -800,21 +982,21 @@ CollectionItem *CollectionModel::CreateCompilationArtistNode(CollectionItem *par
 
 void CollectionModel::LoadSongsFromSqlAsync() {
 
-  QFuture<SongList> future = QtConcurrent::run(&CollectionModel::LoadSongsFromSql, this, options_active_.filter_options);
-  QFutureWatcher<SongList> *watcher = new QFutureWatcher<SongList>();
-  QObject::connect(watcher, &QFutureWatcher<void>::finished, this, &CollectionModel::LoadSongsFromSqlAsyncFinished);
+  QFuture<SongList> future = QtConcurrent::run(&CollectionModel::LoadSongsFromSql, backend_);
+  QFutureWatcher<SongList> *watcher = new QFutureWatcher<SongList>(this);
+  QObject::connect(watcher, &QFutureWatcher<SongList>::finished, this, &CollectionModel::LoadSongsFromSqlAsyncFinished);
   watcher->setFuture(future);
 
 }
 
-SongList CollectionModel::LoadSongsFromSql(const CollectionFilterOptions &filter_options) {
+SongList CollectionModel::LoadSongsFromSql(const SharedPtr<CollectionBackend> backend) {
 
   SongList songs;
 
   {
-    QMutexLocker l(backend_->db()->Mutex());
-    QSqlDatabase db(backend_->db()->Connect());
-    CollectionQuery q(db, backend_->songs_table(), filter_options);
+    QMutexLocker l(backend->db()->Mutex());
+    QSqlDatabase db(backend->db()->Connect());
+    CollectionQuery q(db, backend->songs_table());
     q.SetColumnSpec(u"%songs_table.ROWID, "_s + Song::kColumnSpec);
     if (q.Exec()) {
       while (q.Next()) {
@@ -824,12 +1006,13 @@ SongList CollectionModel::LoadSongsFromSql(const CollectionFilterOptions &filter
       }
     }
     else {
-      backend_->ReportErrors(q);
+      backend->ReportErrors(q);
     }
   }
 
-  if (QThread::currentThread() != thread() && QThread::currentThread() != backend_->thread()) {
-    backend_->db()->Close();
+  // Close the connection of the thread pool thread.
+  if (QThread::currentThread() != backend->thread()) {
+    backend->db()->Close();
   }
 
   return songs;
@@ -843,10 +1026,22 @@ void CollectionModel::LoadSongsFromSqlAsyncFinished() {
   watcher->deleteLater();
 
   BeginReset();
-  ScheduleAddSongs(songs);
   EndReset();
 
   loading_ = false;
+
+  // When the options changed while loading, a reset is queued, which loads the songs again, so these songs are for the old options, for example without the duplicates filter.
+  const bool reset_pending = std::any_of(updates_.cbegin(), updates_.cend(), [](const CollectionModelUpdate &update) { return update.type == CollectionModelUpdate::Type::Reset; });
+  if (!reset_pending) {
+    // Add the loaded songs before the updates queued while loading, so those are applied after them, otherwise a song removed while loading is added again by the loaded songs.
+    QList<CollectionModelUpdate> load_updates;
+    for (qint64 i = 0; i < songs.count(); i += 400LL) {
+      load_updates << CollectionModelUpdate(CollectionModelUpdate::Type::Add, songs.mid(i, std::min(songs.count() - i, 400LL)));
+    }
+    for (qint64 i = load_updates.count() - 1; i >= 0; --i) {
+      updates_.prepend(load_updates.at(i));
+    }
+  }
 
   if (!updates_.isEmpty() && !timer_update_->isActive()) {
     timer_update_->start();
@@ -890,13 +1085,15 @@ void CollectionModel::ClearItemPixmapCache(CollectionItem *item) {
 
 QVariant CollectionModel::AlbumIcon(CollectionItem *item) {
 
-  if (!item) return pixmap_no_cover_;
+  if (!albumcover_loader_ || !item) return NoCoverPixmap();
 
   // Check the cache for a pixmap we already loaded.
+  // The thumbnails have the size for the device pixel ratio, a thumbnail for another device pixel ratio is loaded again and replaced, so there is only one thumbnail for each album, which is removed when the cover changes.
   const QString cache_key = AlbumIconPixmapCacheKey(item);
+  const qreal device_pixel_ratio = qGuiApp->devicePixelRatio();
 
   QPixmap cached_pixmap;
-  if (QPixmapCache::find(cache_key, &cached_pixmap)) {
+  if (QPixmapCache::find(cache_key, &cached_pixmap) && qFuzzyCompare(cached_pixmap.devicePixelRatio(), device_pixel_ratio)) {
     return cached_pixmap;
   }
 
@@ -905,7 +1102,9 @@ QVariant CollectionModel::AlbumIcon(CollectionItem *item) {
     ScopedPtr<QIODevice> disk_cache_img(icon_disk_cache_->data(AlbumIconPixmapDiskCacheKey(cache_key)));
     if (disk_cache_img) {
       QImage cached_image;
-      if (cached_image.load(&*disk_cache_img, "XPM")) {
+      // The device pixel ratio is not saved, so the size is compared.
+      if (cached_image.load(&*disk_cache_img, "XPM") && cached_image.width() == static_cast<int>(kPrettyCoverSize * device_pixel_ratio)) {
+        cached_image.setDevicePixelRatio(device_pixel_ratio);
         QPixmapCache::insert(cache_key, QPixmap::fromImage(cached_image));
         return QPixmap::fromImage(cached_image);
       }
@@ -914,7 +1113,7 @@ QVariant CollectionModel::AlbumIcon(CollectionItem *item) {
 
   // Maybe we're loading a pixmap already?
   if (pending_cache_keys_.contains(cache_key)) {
-    return pixmap_no_cover_;
+    return NoCoverPixmap();
   }
 
   // No art is cached and we're not loading it already.  Load art for the first song in the album.
@@ -922,10 +1121,29 @@ QVariant CollectionModel::AlbumIcon(CollectionItem *item) {
   if (!songs.isEmpty()) {
     AlbumCoverLoaderOptions cover_loader_options(AlbumCoverLoaderOptions::Option::ScaledImage | AlbumCoverLoaderOptions::Option::PadScaledImage);
     cover_loader_options.desired_scaled_size = QSize(kPrettyCoverSize, kPrettyCoverSize);
+    cover_loader_options.device_pixel_ratio = device_pixel_ratio;
     cover_loader_options.types = cover_types_;
     const quint64 id = albumcover_loader_->LoadImageAsync(cover_loader_options, songs.first());
     pending_art_[id] = ItemAndCacheKey(item, cache_key);
     pending_cache_keys_.insert(cache_key);
+  }
+
+  return NoCoverPixmap();
+
+}
+
+// The placeholder is created again for another device pixel ratio, since a failed load cached with the placeholder for another device pixel ratio would be loaded again every time.
+const QPixmap &CollectionModel::NoCoverPixmap() {
+
+  const qreal device_pixel_ratio = qGuiApp->devicePixelRatio();
+  if (qFuzzyCompare(pixmap_no_cover_device_pixel_ratio_, device_pixel_ratio)) return pixmap_no_cover_;
+  pixmap_no_cover_device_pixel_ratio_ = device_pixel_ratio;
+
+  const QIcon nocover = IconLoader::Load(u"cdcase"_s);
+  if (!nocover.isNull()) {
+    const QList<QSize> nocover_sizes = nocover.availableSizes();
+    pixmap_no_cover_ = nocover_sizes.isEmpty() ? nocover.pixmap(QSize(kPrettyCoverSize, kPrettyCoverSize), device_pixel_ratio) : nocover.pixmap(nocover_sizes.last()).scaled(QSize(kPrettyCoverSize, kPrettyCoverSize) * device_pixel_ratio, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    pixmap_no_cover_.setDevicePixelRatio(device_pixel_ratio);
   }
 
   return pixmap_no_cover_;
@@ -947,7 +1165,7 @@ void CollectionModel::AlbumCoverLoaded(const quint64 id, const AlbumCoverLoaderR
   // Insert this image in the cache.
   if (!result.success || result.image_scaled.isNull() || result.type == AlbumCoverLoaderResult::Type::Unset) {
     // Set the no_cover image so we don't continually try to load art.
-    QPixmapCache::insert(cache_key, pixmap_no_cover_);
+    QPixmapCache::insert(cache_key, NoCoverPixmap());
   }
   else {
     QPixmap image_pixmap;
@@ -955,21 +1173,19 @@ void CollectionModel::AlbumCoverLoaded(const quint64 id, const AlbumCoverLoaderR
     QPixmapCache::insert(cache_key, image_pixmap);
   }
 
-  // If we have a valid cover not already in the disk cache
+  // Save a valid cover in the disk cache, it replaces a thumbnail for another device pixel ratio.
   if (use_disk_cache_ && icon_disk_cache_ && result.success && !result.image_scaled.isNull()) {
     const QUrl disk_cache_key = AlbumIconPixmapDiskCacheKey(cache_key);
-    ScopedPtr<QIODevice> disk_cache_img(icon_disk_cache_->data(disk_cache_key));
-    if (!disk_cache_img) {
-      QNetworkCacheMetaData disk_cache_metadata;
-      disk_cache_metadata.setSaveToDisk(true);
-      disk_cache_metadata.setUrl(disk_cache_key);
-      // Qt 6 now ignores any entry without headers, so add a fake header.
-      disk_cache_metadata.setRawHeaders(QNetworkCacheMetaData::RawHeaderList() << qMakePair(QByteArray("collection-thumbnail"), cache_key.toUtf8()));
-      QIODevice *device_iconcache = icon_disk_cache_->prepare(disk_cache_metadata);
-      if (device_iconcache) {
-        result.image_scaled.save(device_iconcache, "XPM");
-        icon_disk_cache_->insert(device_iconcache);
-      }
+    icon_disk_cache_->remove(disk_cache_key);
+    QNetworkCacheMetaData disk_cache_metadata;
+    disk_cache_metadata.setSaveToDisk(true);
+    disk_cache_metadata.setUrl(disk_cache_key);
+    // Qt 6 now ignores any entry without headers, so add a fake header.
+    disk_cache_metadata.setRawHeaders(QNetworkCacheMetaData::RawHeaderList() << qMakePair(QByteArray("collection-thumbnail"), cache_key.toUtf8()));
+    QIODevice *device_iconcache = icon_disk_cache_->prepare(disk_cache_metadata);
+    if (device_iconcache) {
+      result.image_scaled.save(device_iconcache, "XPM");
+      icon_disk_cache_->insert(device_iconcache);
     }
   }
 
@@ -1446,7 +1662,7 @@ bool CollectionModel::HasParentAlbumGroupBy(CollectionItem *item) const {
 qint64 CollectionModel::MaximumCacheSize(Settings *s, const char *size_id, const char *size_unit_id, const qint64 cache_size_default) {
 
   qint64 size = s->value(size_id, cache_size_default).toInt();
-  int unit = s->value(size_unit_id, static_cast<int>(CollectionSettings::CacheSizeUnit::MB)).toInt() + 1;
+  int unit = s->value(size_unit_id, static_cast<int>(CollectionSettings::kDefaultSettingsCacheSizeUnit)).toInt() + 1;
 
   do {
     size *= 1024;
@@ -1569,38 +1785,6 @@ void CollectionModel::ClearIconDiskCache() {
 
   if (icon_disk_cache_) icon_disk_cache_->clear();
   QPixmapCache::clear();
-
-}
-
-void CollectionModel::RowsInserted(const QModelIndex &parent, const int first, const int last) {
-
-  SongList songs;
-  for (int i = first; i <= last; i++) {
-    const QModelIndex idx = index(i, 0, parent);
-    if (!idx.isValid()) continue;
-    CollectionItem *item = IndexToItem(idx);
-    if (!item || item->type != CollectionItem::Type::Song) continue;
-    songs << item->metadata;
-  }
-
-  if (!songs.isEmpty()) {
-    Q_EMIT SongsAdded(songs);
-  }
-
-}
-
-void CollectionModel::RowsRemoved(const QModelIndex &parent, const int first, const int last) {
-
-  SongList songs;
-  for (int i = first; i <= last; i++) {
-    const QModelIndex idx = index(i, 0, parent);
-    if (!idx.isValid()) continue;
-    CollectionItem *item = IndexToItem(idx);
-    if (!item || item->type != CollectionItem::Type::Song) continue;
-    songs << item->metadata;
-  }
-
-  Q_EMIT SongsRemoved(songs);
 
 }
 

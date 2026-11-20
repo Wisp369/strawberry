@@ -29,15 +29,19 @@
 #include <QAbstractItemModel>
 #include <QAbstractListModel>
 #include <QPersistentModelIndex>
+#include <QPointer>
 #include <QFuture>
 #include <QList>
 #include <QMap>
+#include <QSet>
 #include <QMultiMap>
+#include <QMultiHash>
 #include <QMetaType>
 #include <QVariant>
 #include <QString>
 #include <QStringList>
 #include <QUrl>
+#include <QUuid>
 #include <QColor>
 #include <QRgb>
 
@@ -60,6 +64,7 @@ class CollectionBackend;
 class PlaylistBackend;
 class PlaylistFilter;
 class Queue;
+class PlaylistGeneratorInserter;
 class RadioService;
 
 namespace PlaylistUndoCommands {
@@ -82,6 +87,8 @@ class Playlist : public QAbstractListModel {
   friend class PlaylistUndoCommandRemoveItems;
   friend class PlaylistUndoCommandMoveItems;
   friend class PlaylistUndoCommandReOrderItems;
+  friend class PlaylistUndoCommandSortItems;
+  friend class PlaylistTest;
 
  public:
   explicit Playlist(const SharedPtr<TaskManager> task_manager,
@@ -166,7 +173,7 @@ class Playlist : public QAbstractListModel {
   static const int kUndoStackSize;
   static const int kUndoItemLimit;
 
-  static bool CompareItems(const Column column, const Qt::SortOrder order, PlaylistItemPtr a, PlaylistItemPtr b);
+  static bool CompareItems(const Column column, const Qt::SortOrder sort_order, PlaylistItemPtr a, PlaylistItemPtr b);
 
   static QString column_name(const Column column);
   static QString abbreviated_column_name(const Column column);
@@ -175,8 +182,7 @@ class Playlist : public QAbstractListModel {
   static bool set_column_value(Song &song, Column column, const QVariant &value);
 
   // Persistence
-  void Restore();
-  void ScheduleSaveAsync();
+  void ScheduleSave();
 
   // Accessors
   PlaylistFilter *filter() const;
@@ -186,6 +192,12 @@ class Playlist : public QAbstractListModel {
   const QString &ui_path() const { return ui_path_; }
   void set_ui_path(const QString &path) { ui_path_ = path; }
   bool is_favorite() const { return favorite_; }
+  // A closed favorite playlist is kept until it's saved, it's not used while it's closed, also not as the source of a drag.
+  bool is_closed() const { return closed_; }
+  void set_closed(const bool closed) { closed_ = closed; }
+  bool has_pending_save() const;
+  // Incremented every time saving is queued to the playlist backend.
+  quint64 save_generation() const { return save_generation_; }
   void set_favorite(const bool favorite) { favorite_ = favorite; }
 
   int current_row() const;
@@ -200,6 +212,8 @@ class Playlist : public QAbstractListModel {
 
   bool stop_after_current() const;
   bool is_dynamic() const { return static_cast<bool>(dynamic_playlist_); }
+  // True while the saved items are loaded, the playlist is not saved until they are inserted.
+  bool is_restoring() const { return restoring_; }
   int dynamic_history_length() const;
 
   QString special_type() const { return special_type_; }
@@ -208,12 +222,18 @@ class Playlist : public QAbstractListModel {
   const PlaylistItemPtr &item_at(const int index) const { return items_[index]; }
   bool has_item_at(const int index) const { return index >= 0 && index < rowCount(); }
 
+  int row_of(const PlaylistItemPtr &item) const { return static_cast<int>(items_.indexOf(item)); }
+
   PlaylistItemPtr current_item() const;
+  QUuid current_uuid() const;
 
   PlaylistItem::Options current_item_options() const;
   Song current_item_metadata() const;
 
   PlaylistItemPtrList collection_items(const Song::Source source, const int song_id) const;
+
+  const PlaylistItemPtr ItemByUuId(const QUuid &uuid) const;
+  int IndexByUuId(const QUuid &uuid) const;
 
   SongList GetAllSongs() const;
   PlaylistItemPtrList GetAllItems() const;
@@ -225,6 +245,9 @@ class Playlist : public QAbstractListModel {
   PlaylistSequence::ShuffleMode ShuffleMode() const { return playlist_sequence_ && !is_dynamic() ? playlist_sequence_->shuffle_mode() : PlaylistSequence::ShuffleMode::Off; }
   PlaylistSequence::RepeatMode RepeatMode() const { return playlist_sequence_ && !is_dynamic() ? playlist_sequence_->repeat_mode() : PlaylistSequence::RepeatMode::Off; }
 
+  int HalfPlayingTimeS() const { return !is_dynamic() && playlist_sequence_ ? playlist_sequence_->half_playing_time_s() : 20; }
+  int PercentInterestSong() const { return !is_dynamic() && playlist_sequence_ ? playlist_sequence_->percent_interest_song() : 0; }
+
   QUndoStack *undo_stack() const { return undo_stack_; }
 
   bool scrobbled() const { return scrobbled_; }
@@ -234,12 +257,12 @@ class Playlist : public QAbstractListModel {
 
   // Changing the playlist
   void InsertItems(const PlaylistItemPtrList &itemsIn, const int pos = -1, const bool play_now = false, const bool enqueue = false, const bool enqueue_next = false);
-  void InsertCollectionItems(const SongList &songs, const int pos = -1, const bool play_now = false, const bool enqueue = false, const bool enqueue_next = false);
-  void InsertSongs(const SongList &songs, const int pos = -1, const bool play_now = false, const bool enqueue = false, const bool enqueue_next = false);
-  void InsertSongsOrCollectionItems(const SongList &songs, const QString &playlist_name = QString(), const int pos = -1, const bool play_now = false, const bool enqueue = false, const bool enqueue_next = false);
-  void InsertSmartPlaylist(PlaylistGeneratorPtr gen, const int pos = -1, const bool play_now = false, const bool enqueue = false, const bool enqueue_next = false);
-  void InsertStreamingItems(StreamingServicePtr service, const SongList &songs, const int pos = -1, const bool play_now = false, const bool enqueue = false, const bool enqueue_next = false);
-  void InsertRadioItems(const SongList &songs, const int pos = -1, const bool play_now = false, const bool enqueue = false, const bool enqueue_next = false);
+  void InsertCollectionItems(const SongList &songs, const int pos = -1, const bool play_now = false, const bool enqueue = false, const bool enqueue_next = false, const bool signal = false);
+  void InsertSongs(const SongList &songs, const int pos = -1, const bool play_now = false, const bool enqueue = false, const bool enqueue_next = false, const bool signal = false);
+  void InsertSongsOrCollectionItems(const SongList &songs, const QString &playlist_name = QString(), const int pos = -1, const bool play_now = false, const bool enqueue = false, const bool enqueue_next = false, const bool signal = false);
+  void InsertSmartPlaylist(PlaylistGeneratorPtr gen, const int pos = -1, const bool play_now = false, const bool enqueue = false, const bool enqueue_next = false, const bool signal = false);
+  void InsertStreamingItems(StreamingServicePtr service, const SongList &songs, const int pos = -1, const bool play_now = false, const bool enqueue = false, const bool enqueue_next = false, const bool signal = false);
+  void InsertRadioItems(const SongList &songs, const int pos = -1, const bool play_now = false, const bool enqueue = false, const bool enqueue_next = false, const bool signal = false);
 
   void ReshuffleIndices();
 
@@ -263,8 +286,8 @@ class Playlist : public QAbstractListModel {
 #endif
 
   // QAbstractListModel
-  int rowCount(const QModelIndex& = QModelIndex()) const override { return items_.count(); }
-  int columnCount(const QModelIndex& = QModelIndex()) const override { return static_cast<int>(ColumnCount); }
+  int rowCount(const QModelIndex &parent = QModelIndex()) const override { Q_UNUSED(parent) return static_cast<int>(items_.count()); }
+  int columnCount(const QModelIndex &parent = QModelIndex()) const override { Q_UNUSED(parent) return static_cast<int>(ColumnCount); }
   QVariant data(const QModelIndex &idx, const int role = Qt::DisplayRole) const override;
   bool setData(const QModelIndex &idx, const QVariant &value, const int role) override;
   QVariant headerData(const int section, const Qt::Orientation orientation, const int role = Qt::DisplayRole) const override;
@@ -273,13 +296,17 @@ class Playlist : public QAbstractListModel {
   Qt::DropActions supportedDropActions() const override;
   QMimeData *mimeData(const QModelIndexList &indexes) const override;
   bool dropMimeData(const QMimeData *data, Qt::DropAction action, const int row, const int column, const QModelIndex &parent_index) override;
-  void sort(const int column_number, const Qt::SortOrder order) override;
+
+  // Returns true if the data are rows dragged from this playlist.
+  bool IsDraggedFromThisPlaylist(const QMimeData *data) const;
+  void sort(const int sort_column_number, const Qt::SortOrder sort_order) override;
   bool removeRows(const int row, const int count, const QModelIndex &parent = QModelIndex()) override;
+  bool RemoveItemWithSignal(PlaylistItemPtr item);
 
   static Columns ChangedColumns(const Song &metadata1, const Song &metadata2);
   static bool MinorMetadataChange(const Song &old_metadata, const Song &new_metadata);
-  void UpdateItemMetadata(PlaylistItemPtr item, const Song &new_metadata, const bool stream_metadata_update);
-  void UpdateItemMetadata(const int row, PlaylistItemPtr item, const Song &new_metadata, const bool stream_metadata_update);
+  bool UpdateItemMetadata(PlaylistItemPtr item, const Song &new_metadata, const bool stream_metadata_update);
+  bool UpdateItemMetadata(const int row, PlaylistItemPtr item, const Song &new_metadata, const bool stream_metadata_update);
   void RowDataChanged(const int row, const Columns &columns);
 
   // Changes rating of a song to the given value asynchronously
@@ -288,7 +315,16 @@ class Playlist : public QAbstractListModel {
 
   void set_auto_sort(const bool auto_sort) { auto_sort_ = auto_sort; }
 
-  void ItemReload(const QPersistentModelIndex &idx, const bool metadata_edit);
+  void ReloadItem(const QPersistentModelIndex &idx, PlaylistItemPtr item, const bool saved = false, const quint64 save_generation = -1, const Song &fallback_metadata = Song(), const bool editing_finished = true);
+
+  // Writes the value of the column to the file of the song in the row, like when renumbering tracks.
+  // The other tags are read from the file when writing, so tags changed in the file since the song was added to the playlist are not overwritten.
+  // Returns false when the song is not a local file, or the value can't be set for the column.
+  bool SaveColumnValue(const QModelIndex &idx, const Column column, const QVariant &value);
+
+  // Saves the changes waiting for the save timer now, used when exiting, since the timer would fire after the playlist backend exited.
+  // Changes made while restoring are saved when the playlist is restored, wait for RestoreDone() when is_restoring() is true.
+  void SavePending();
 
  public Q_SLOTS:
   void set_current_row(const int i, const Playlist::AutoScroll autoscroll = Playlist::AutoScroll::Maybe, const bool is_stopping = false, const bool force_inform = false);
@@ -309,7 +345,7 @@ class Playlist : public QAbstractListModel {
 
   void SetColumnAlignment(const ColumnAlignmentMap &alignment);
 
-  void InsertUrls(const QList<QUrl> &urls, const int pos = -1, const bool play_now = false, const bool enqueue = false, const bool enqueue_next = false);
+  void InsertUrls(const QList<QUrl> &urls, const int pos = -1, const bool play_now = false, const bool enqueue = false, const bool enqueue_next = false, const bool signal = false);
   // Removes items with given indices from the playlist. This operation is not undoable.
   void RemoveItemsWithoutUndo(const QList<int> &indicesIn);
 
@@ -320,8 +356,10 @@ class Playlist : public QAbstractListModel {
   void AlbumCoverLoaded(const Song &song, const AlbumCoverLoaderResult &result);
 
  Q_SIGNALS:
+  void PendingInsertsCancelled();
   void RestoreFinished();
-  void PlaylistLoaded();
+  // Emitted when restoring finished or was cancelled.
+  void RestoreDone();
   void CurrentSongChanged(const Song &metadata);
   void CurrentSongMetadataChanged(const Song &metadata);
   void EditingFinished(const int playlist_id, const QModelIndex idx);
@@ -332,21 +370,33 @@ class Playlist : public QAbstractListModel {
   void PlaylistChanged();
   void DynamicModeChanged(bool dynamic);
 
+  // Emitted when undoing or redoing a column sort changes which column (if any) is sorted, so the header's sort indicator can be kept in sync without triggering another sort.
+  void SortStateChanged(const bool is_sorted, const Playlist::Column column, const Qt::SortOrder sort_order);
+
   void Error(QString message);
 
   // Signals that the queue has changed, meaning that the remaining queued items should update their position.
   void QueueChanged();
 
+  void PlaylistItemsAdded(const int playlist_id, const QList<QUuid> &track_ids, const QUuid after_track_id);
+  void PlaylistItemsRemoved(const int playlist_id, const QList<QUuid> &track_ids);
+  void PlaylistItemMetadataChanged(const int playlist_id, const QUuid track_id);
+
   void Rename(const int id, const QString &name);
 
  private:
+  void Restore();
+
   void SetCurrentIsPaused(const bool paused);
   int NextVirtualIndex(int i, const bool ignore_repeat_track) const;
   int PreviousVirtualIndex(int i, const bool ignore_repeat_track) const;
   bool FilterContainsVirtualIndex(const int i) const;
 
   template<typename T>
-  void InsertSongItems(const SongList &songs, const int pos, const bool play_now, const bool enqueue, const bool enqueue_next = false);
+  void InsertSongItems(const SongList &songs, const int pos, const bool play_now, const bool enqueue, const bool enqueue_next = false, const bool signal = false);
+
+  // Inserts the items through the undo stack, and auto-sorts afterwards if enabled, so that undo and redo replay the insert and the sort in the right order.
+  void InsertItemsWithUndo(const PlaylistItemPtrList &items, const int requested_pos, const bool enqueue = false, const bool enqueue_next = false);
 
   // Modify the playlist without changing the undo stack.  These are used by our friends in PlaylistUndoCommands
   void InsertItemsWithoutUndo(const PlaylistItemPtrList &items, const int pos, const bool enqueue = false, const bool enqueue_next = false);
@@ -356,12 +406,19 @@ class Playlist : public QAbstractListModel {
   void MoveItemsWithoutUndo(int start, const QList<int> &dest_rows);
   void ReOrderWithoutUndo(const PlaylistItemPtrList &new_items);
 
+  // Returns the rows of the item in ascending order, using item_rows_.
+  QList<int> ItemRows(const PlaylistItem *item) const;
+  // Must be called whenever items_ is changed.
+  void InvalidateItemRows();
+
   void RemoveItemsNotInQueue();
 
   // Removes rows with given indices from this playlist.
   bool removeRows(QList<int> &rows);
 
   void TurnOnDynamicPlaylist(PlaylistGeneratorPtr gen);
+  void ResetDynamicItemsPending();
+  PlaylistGeneratorInserter *NewDynamicInserter(const int count);
   void InsertDynamicItems(const int count);
 
   // Grays out and reloads all deleted songs in all playlists. Also, "ungreys" those songs which were once deleted but now got restored somehow.
@@ -369,16 +426,21 @@ class Playlist : public QAbstractListModel {
 
   void ClearCollectionItems();
 
+  // Shows the edited song, and writes the edited value to the file, see SaveColumnValue().
+  // EditingFinished() is emitted for an edit in the playlist, not when the values are set from elsewhere.
+  void SaveItem(const QModelIndex &idx, PlaylistItemPtr item, const Column column, const QVariant &value, const Song &song, const Song &pre_edit_metadata, const bool editing_finished);
+
  private Q_SLOTS:
-  void TracksAboutToBeDequeued(const QModelIndex&, const int begin, const int end);
+  void TracksAboutToBeDequeued(const QModelIndex &idx, const int begin, const int end);
   void TracksDequeued();
   void TracksEnqueued(const QModelIndex &parent_idx, const int begin, const int end);
   void QueueLayoutChanged();
-  void SongSaveComplete(TagReaderReplyPtr reply, const QPersistentModelIndex &idx);
-  void ItemReloadComplete(const QPersistentModelIndex &idx, const Song &new_metadata, const bool metadata_edit);
+  void SaveItemComplete(TagReaderReplyPtr reply, const QPersistentModelIndex &idx, PlaylistItemPtr item, const quint64 save_generation, const Song &pre_edit_metadata, const bool editing_finished = true);
+  void ReloadItemComplete(const QPersistentModelIndex &idx, PlaylistItemPtr item, const Song &new_metadata, const bool saved, const quint64 save_generation, const Song &fallback_metadata, const bool editing_finished = true);
   void ItemsLoaded();
-  void ScheduleSave();
   void ForceScheduleSave();
+  void ScheduleSaveItem(const PlaylistItemPtr &item);
+  void ScheduleSaveLastPlayed();
   void Save();
 
  private:
@@ -401,6 +463,20 @@ class Playlist : public QAbstractListModel {
 
   PlaylistItemPtrList items_;
 
+  // The rows of the items in items_, rebuilt when needed after items_ changed, so finding the rows of an item doesn't scan the whole playlist.
+  mutable QMultiHash<const PlaylistItem*, int> item_rows_;
+  mutable bool item_rows_valid_;
+
+  // Maps each item's UUID to the item, for fast lookups by UUID.
+  // Only updated when items are added or removed; moves and reorders leave it untouched.
+  QMap<QUuid, PlaylistItemPtr> items_by_uuid_;
+
+  // What the pending timer_save_ has to write. save_all_ means the whole playlist is rewritten (rows added, removed or reordered, or last played/dynamic state changed);
+  // otherwise only the rows in save_item_uuids_ are updated in place.
+  bool save_all_;
+  bool save_last_played_;
+  QSet<QUuid> save_item_uuids_;
+
   // Contains the indices into items_ in the order that they will be played.
   QList<int> virtual_items_;
 
@@ -414,6 +490,9 @@ class Playlist : public QAbstractListModel {
   bool current_is_paused_;
   int current_virtual_index_;
 
+  // Metadata of the current item if it was removed from the playlist, used to find the next track on the same album.
+  Song removed_current_item_metadata_;
+
   PlaylistSequence *playlist_sequence_;
 
   // Hack to stop QTreeView::setModel sorting the playlist
@@ -426,16 +505,27 @@ class Playlist : public QAbstractListModel {
   QString special_type_;
 
   // Cancel async restore if songs are already replaced
+  bool restoring_;
   bool cancel_restore_;
 
   bool scrobbled_;
   qint64 scrobble_point_;
 
   PlaylistGeneratorPtr dynamic_playlist_;
+  // The number of dynamic playlist items which are being generated, but not inserted yet.
+  // Only items for the current dynamic playlist are counted, the generation changes when the dynamic playlist is turned on or off, so items requested before are not counted.
+  int dynamic_items_pending_;
+  // The number of pending items which are not being generated yet, since only one batch is generated at a time.
+  int dynamic_items_queued_;
+  quint64 dynamic_generation_;
+  QPointer<PlaylistGeneratorInserter> dynamic_inserter_;
 
   bool auto_sort_;
+  bool is_sorted_;
   Column sort_column_;
   Qt::SortOrder sort_order_;
+  bool closed_;
+  quint64 save_generation_;
 };
 
 #endif  // PLAYLIST_H

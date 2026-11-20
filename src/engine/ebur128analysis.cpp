@@ -1,6 +1,7 @@
 /*
  * Strawberry Music Player
  * Copyright 2023 Roman Lebedev
+ * Copyright 2023-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -23,6 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <optional>
+#include <atomic>
 #include <tuple>
 #include <vector>
 #include <memory>
@@ -43,6 +45,7 @@
 
 #include "core/logging.h"
 #include "core/signalchecker.h"
+#include "engine/gstpadutils.h"
 
 #include "ebur128analysis.h"
 
@@ -210,6 +213,9 @@ class EBUR128AnalysisImpl {
 
   std::optional<EBUR128State> state;
 
+  // Monotonic time of the last buffer, set in the streaming thread, so the analysis only times out when decoding stops making progress, not when a long song takes long to decode.
+  std::atomic<gint64> last_buffer_time_usec_{0};
+
   static void NewPadCallback(GstElement *elt, GstPad *pad, gpointer data);
   static GstFlowReturn NewBufferCallback(GstAppSink *app_sink, gpointer self);
 };
@@ -340,11 +346,16 @@ void EBUR128AnalysisImpl::NewPadCallback(GstElement *elt, GstPad *pad, gpointer 
   Q_UNUSED(elt);
 
   EBUR128AnalysisImpl *me = reinterpret_cast<EBUR128AnalysisImpl*>(data);
+
+  // Only link the audio, not pads for video or subtitles, which would otherwise replace the audio pad.
+  if (!GstPadIsAudio(pad)) return;
+
   GstPad *const audiopad = gst_element_get_static_pad(me->convert_element_, "sink");
+  if (!audiopad) return;
 
   if (GST_PAD_IS_LINKED(audiopad)) {
     qLog(Warning) << "audiopad is already linked, unlinking old pad";
-    gst_pad_unlink(audiopad, GST_PAD_PEER(audiopad));
+    GstUnlinkSinkPad(audiopad);
   }
 
   gst_pad_link(pad, audiopad);
@@ -366,6 +377,9 @@ GstFlowReturn EBUR128AnalysisImpl::NewBufferCallback(GstAppSink *app_sink, gpoin
   else if (me->state->dsc != dsc) {
     return GST_FLOW_ERROR;
   }
+
+  // Recorded when the buffer arrives, before processing it, so the time processing takes doesn't count as time without progress.
+  me->last_buffer_time_usec_ = g_get_monotonic_time();
 
   GstBuffer *buffer = gst_sample_get_buffer(&*sample);
   if (buffer) {
@@ -417,7 +431,11 @@ std::optional<EBUR128Measures> EBUR128AnalysisImpl::Compute(const Song &song) {
   impl.convert_element_ = convert;
 
   // Connect the elements
-  gst_element_link_many(src, decode, nullptr);
+  if (!gst_element_link_many(src, decode, nullptr)) {
+    qLog(Error) << "Failed to link filesrc to decodebin.";
+    gst_object_unref(pipeline);
+    return std::nullopt;
+  }
 
   GstStaticCaps static_caps = GST_STATIC_CAPS("audio/x-raw,"
                                               "format = (string) { S16LE, S32LE, F32LE, F64LE },"
@@ -425,9 +443,18 @@ std::optional<EBUR128Measures> EBUR128AnalysisImpl::Compute(const Song &song) {
 
   GstCaps *caps = gst_static_caps_get(&static_caps);
   // Place a queue before the sink. It really does matter for performance.
-  gst_element_link_filtered(convert, queue, caps);
-  gst_element_link_many(queue, sink, nullptr);
-  gst_caps_unref(caps);
+  const bool convert_to_queue_linked = gst_element_link_filtered(convert, queue, caps);
+  if (caps) gst_caps_unref(caps);
+  if (!convert_to_queue_linked) {
+    qLog(Error) << "Failed to link audioconvert to queue2 with filter.";
+    gst_object_unref(pipeline);
+    return std::nullopt;
+  }
+  if (!gst_element_link_many(queue, sink, nullptr)) {
+    qLog(Error) << "Failed to link queue2 to appsink.";
+    gst_object_unref(pipeline);
+    return std::nullopt;
+  }
 
   // Allow the queue to contain up to 60s of audio. It is a magical number,
   // going higher does not appear to be beneficial for performance,
@@ -464,13 +491,26 @@ std::optional<EBUR128Measures> EBUR128AnalysisImpl::Compute(const Song &song) {
   QElapsedTimer time;
   time.start();
 
-  // Start playing
+  // Start playing, the time without progress is counted from here until the first buffer.
+  impl.last_buffer_time_usec_ = g_get_monotonic_time();
   gst_element_set_state(pipeline, GST_STATE_PLAYING);
 
-  // Wait until EOS or error
+  // Wait until EOS or error, as long as decoding makes progress, so long songs on slow storage are still analyzed.
   bool hadError = false;
-  GstMessage *msg = gst_bus_timed_pop_filtered(bus, kTimeoutSecs * GST_SECOND, static_cast<GstMessageType>(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
-  if (msg) {
+  GstMessage *msg = nullptr;
+  while (true) {
+    // Only wait for what remains of the timeout since the last buffer, so it times out the same time after the last buffer, however the buffers arrived.
+    const gint64 remaining_usec = (kTimeoutSecs * G_USEC_PER_SEC) - (g_get_monotonic_time() - impl.last_buffer_time_usec_);
+    if (remaining_usec <= 0) break;
+    msg = gst_bus_timed_pop_filtered(bus, static_cast<GstClockTime>(remaining_usec) * GST_USECOND, static_cast<GstMessageType>(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+    if (msg) break;
+  }
+  if (!msg) {
+    // The song is not completely analyzed, so the result would be wrong.
+    hadError = true;
+    qLog(Error) << "Timed out processing" << song.url() << "after" << kTimeoutSecs << "seconds without progress";
+  }
+  else {
     if (msg->type == GST_MESSAGE_ERROR) {
       hadError = true;
       // Report error
@@ -482,12 +522,15 @@ std::optional<EBUR128Measures> EBUR128AnalysisImpl::Compute(const Song &song) {
         g_error_free(error);
         qLog(Debug) << "Error processing " << song.url() << ":" << message;
       }
-      if (debugs) free(debugs);
+      g_free(debugs);
     }
     gst_message_unref(msg);
   }
 
   const qint64 decode_time = time.restart();
+
+  // Stop the pipeline before using the state, this waits for the streaming threads, which still add frames to it after a timeout.
+  gst_element_set_state(pipeline, GST_STATE_NULL);
 
   std::optional<EBUR128Measures> result;
   if (!hadError && impl.state) {
@@ -500,9 +543,7 @@ std::optional<EBUR128Measures> EBUR128AnalysisImpl::Compute(const Song &song) {
   }
 
   // Cleanup
-  callbacks.new_sample = nullptr;
   gst_object_unref(bus);
-  gst_element_set_state(pipeline, GST_STATE_NULL);
   gst_object_unref(pipeline);
 
   return result;

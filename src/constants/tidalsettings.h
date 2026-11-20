@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2024, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2024-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -22,31 +22,45 @@
 
 namespace TidalSettings {
 
-constexpr char kSettingsGroup[] = "Tidal";
-
-constexpr char kEnabled[] = "enabled";
-constexpr char kOAuth[] = "oauth";
-constexpr char kClientId[] = "client_id";
-constexpr char kApiToken[] = "api_token";
-constexpr char kUsername[] = "username";
-constexpr char kPassword[] = "password";
-constexpr char kQuality[] = "quality";
-constexpr char kSearchDelay[] = "searchdelay";
-constexpr char kArtistsSearchLimit[] = "artistssearchlimit";
-constexpr char kAlbumsSearchLimit[] = "albumssearchlimit";
-constexpr char kSongsSearchLimit[] = "songssearchlimit";
-constexpr char kFetchAlbums[] = "fetchalbums";
-constexpr char kDownloadAlbumCovers[] = "downloadalbumcovers";
-constexpr char kCoverSize[] = "coversize";
-constexpr char kStreamUrl[] = "streamurl";
-constexpr char kAlbumExplicit[] = "album_explicit";
-constexpr char kRemoveRemastered[] = "remove_remastered";
-
 enum class StreamUrlMethod {
   StreamUrl,
   UrlPostPaywall,
-  PlaybackInfoPostPaywall
+  PlaybackInfoPostPaywall,
+  PlaybackInfo
 };
+
+constexpr char kSettingsGroup[] = "Tidal";
+
+constexpr char kEnabled[] = "enabled";
+constexpr char kClientId[] = "client_id";
+constexpr char kUseCustomClientId[] = "use_custom_client_id";
+constexpr char kQuality[] = "quality";
+constexpr char kSearchDelay[] = "search_delay";
+constexpr char kArtistsSearchLimit[] = "artists_search_limit";
+constexpr char kAlbumsSearchLimit[] = "albums_search_limit";
+constexpr char kSongsSearchLimit[] = "songs_search_limit";
+constexpr char kFetchAlbums[] = "fetch_albums";
+constexpr char kDownloadAlbumCovers[] = "download_albumcovers";
+constexpr char kCoverSize[] = "cover_size";
+constexpr char kStreamUrl[] = "stream_url";
+constexpr char kAlbumExplicit[] = "album_explicit";
+constexpr char kRemoveRemastered[] = "remove_remastered";
+constexpr char kShowSearchAlbumQuality[] = "show_search_album_quality";
+
+
+constexpr bool kDefaultEnabled = false;
+constexpr char kDefaultQuality[] = "LOSSLESS";
+constexpr int kDefaultSearchDelay = 1500;
+constexpr int kDefaultArtistsSearchLimit = 4;
+constexpr int kDefaultAlbumsSearchLimit = 10;
+constexpr int kDefaultSongsSearchLimit = 10;
+constexpr bool kDefaultFetchAlbums = false;
+constexpr bool kDefaultDownloadAlbumCovers = true;
+constexpr char kDefaultCoverSize[] = "640x640";
+constexpr StreamUrlMethod kDefaultStreamUrl = StreamUrlMethod::PlaybackInfoPostPaywall;
+constexpr bool kDefaultAlbumExplicit = false;
+constexpr bool kDefaultRemoveRemastered = true;
+constexpr bool kDefaultShowSearchAlbumQuality = false;
 
 }  // namespace TidalSettings
 

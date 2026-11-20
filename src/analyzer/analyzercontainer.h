@@ -47,9 +47,6 @@ class AnalyzerContainer : public QWidget {
 
   void SetEngine(SharedPtr<EngineBase> engine);
 
-  static const char *kSettingsGroup;
-  static const char *kSettingsFramerate;
-
  Q_SIGNALS:
   void WheelEvent(const int delta);
 
@@ -58,7 +55,8 @@ class AnalyzerContainer : public QWidget {
   void wheelEvent(QWheelEvent *e) override;
 
  private Q_SLOTS:
-  void ChangeAnalyzer(const int id);
+  // Returns false when the analyzer couldn't be created, the current analyzer is kept then.
+  bool ChangeAnalyzer(const int id);
   void ChangeFramerate(int new_framerate);
   void DisableAnalyzer();
   void ShowPopupMenu();
@@ -66,7 +64,7 @@ class AnalyzerContainer : public QWidget {
  private:
   void Load();
   void Save();
-  void SaveFramerate(const int framerate);
+  void SaveFramerate();
   template<typename T>
   void AddAnalyzerType();
   void AddFramerate(const QString &name, const int framerate);
@@ -94,14 +92,18 @@ class AnalyzerContainer : public QWidget {
 template<typename T>
 void AnalyzerContainer::AddAnalyzerType() {
 
-  int id = analyzer_types_.count();
+  const int id = static_cast<int>(analyzer_types_.count());
   analyzer_types_ << &T::staticMetaObject;
 
   QAction *action = context_menu_->addAction(tr(T::kName));
   group_->addAction(action);
   action->setCheckable(true);
   actions_ << action;
-  QObject::connect(action, &QAction::triggered, [this, id]() { ChangeAnalyzer(id); });
+  QObject::connect(action, &QAction::triggered, [this, id]() {
+    if (ChangeAnalyzer(id)) {
+      Save();
+    }
+  });
 }
 
 #endif  // ANALYZERCONTAINER_H

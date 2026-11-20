@@ -2,66 +2,107 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="is_IS" sourcelanguage="en-US">
   <context>
-    <name>About</name>
+    <name>ASXParser</name>
+    <message>
+      <source>ASX playlist is too large</source>
+      <translation>ASX-spilunarlisti er of stór</translation>
+    </message>
+    <message>
+      <source>Failed to write ASX playlist</source>
+      <translation>Mistókst að skrifa ASX-spilunarlista</translation>
+    </message>
+  </context>
+  <context>
+    <name>AboutDialog</name>
     <message>
       <source>About</source>
-      <translation>Um hugbúnaðinn</translation>
+      <translation type="unfinished">About</translation>
     </message>
     <message>
       <source>About Strawberry</source>
-      <translation>Um Strawberry</translation>
+      <translation type="unfinished">About Strawberry</translation>
     </message>
     <message>
       <source>Version %1</source>
-      <translation>Útgáfa %1</translation>
+      <translation type="unfinished">Version %1</translation>
     </message>
     <message>
       <source>Strawberry is a music player and music collection organizer.</source>
-      <translation>Strawberry er tónlistarspilari og skipulagningartól fyrir tónlistarsafnið.</translation>
+      <translation type="unfinished">Strawberry is a music player and music collection organizer.</translation>
     </message>
     <message>
       <source>It is a fork of Clementine released in 2018 aimed at music collectors and audiophiles.</source>
-      <translation>Það er kvíslað frá Clementine árið 2018 og miðast við þarfir tónlistarsafnara og hljómgæðafikla.</translation>
+      <translation type="unfinished">It is a fork of Clementine released in 2018 aimed at music collectors and audiophiles.</translation>
     </message>
     <message>
       <source>Strawberry is free software released under GPL. The source code is available on %1</source>
-      <translation>Strawberry er frjáls hugbúnaður, gefinn út með almenna GPL-notkunarleyfinu. Grunnkóðann má nálgast á %1</translation>
+      <translation type="unfinished">Strawberry is free software released under GPL. The source code is available on %1</translation>
     </message>
     <message>
       <source>You should have received a copy of the GNU General Public License along with this program.  If not, see %1</source>
-      <translation>Það ætti að hafa fylgt afrit af almenna GNU GPL notkunarleyfinu með forritinu. Ef ekki, skoðaðu þá %1</translation>
+      <translation type="unfinished">You should have received a copy of the GNU General Public License along with this program.  If not, see %1</translation>
     </message>
     <message>
       <source>If you like Strawberry and can make use of it, consider sponsoring or donating.</source>
-      <translation>Ef þú kannt við Strawberry og það nýtist þér vel, ættirðu að íhuga að styrkja verkefnið.</translation>
+      <translation type="unfinished">If you like Strawberry and can make use of it, consider sponsoring or donating.</translation>
     </message>
     <message>
       <source>You can sponsor the author on %1 or %2. You can also make a one-time payment through %3.</source>
-      <translation>Þú getur styrkt höfundinn á %1 eða %2. Þú getur líka lagt fram eins-skiptis greiðslu í gegnum %3.</translation>
+      <translation type="unfinished">You can sponsor the author on %1 or %2. You can also make a one-time payment through %3.</translation>
     </message>
     <message>
       <source>Author and maintainer</source>
-      <translation>Höfundur og umsjónarmaður</translation>
+      <translation type="unfinished">Author and maintainer</translation>
     </message>
     <message>
       <source>Contributors</source>
-      <translation>Þátttakendur</translation>
+      <translation type="unfinished">Contributors</translation>
     </message>
     <message>
       <source>Clementine authors</source>
-      <translation>Höfundar Clementine</translation>
+      <translation type="unfinished">Clementine authors</translation>
     </message>
     <message>
       <source>Clementine contributors</source>
-      <translation>Þátttakendur í Clementine</translation>
+      <translation type="unfinished">Clementine contributors</translation>
     </message>
     <message>
       <source>Thanks to</source>
-      <translation>Þakkir til</translation>
+      <translation type="unfinished">Thanks to</translation>
     </message>
     <message>
       <source>Thanks to all the other Amarok and Clementine contributors.</source>
-      <translation>Bestu þakkir til allra hinna þátttakendanna í Amarok og Clementine verkefnunum.</translation>
+      <translation type="unfinished">Thanks to all the other Amarok and Clementine contributors.</translation>
+    </message>
+  </context>
+  <context>
+    <name>AcoustidClient</name>
+    <message>
+      <source>Missing AcoustID API key</source>
+      <translation type="unfinished">Missing AcoustID API key</translation>
+    </message>
+  </context>
+  <context>
+    <name>AcoustidSettingsPage</name>
+    <message>
+      <source>AcoustID</source>
+      <translation type="unfinished">AcoustID</translation>
+    </message>
+    <message>
+      <source>AcoustID is used to identify songs by their audio fingerprint when fetching tags.</source>
+      <translation type="unfinished">AcoustID is used to identify songs by their audio fingerprint when fetching tags.</translation>
+    </message>
+    <message>
+      <source>API Credentials</source>
+      <translation type="unfinished">API Credentials</translation>
+    </message>
+    <message>
+      <source>Use custom API Key</source>
+      <translation type="unfinished">Use custom API Key</translation>
+    </message>
+    <message>
+      <source>API key</source>
+      <translation type="unfinished">API key</translation>
     </message>
   </context>
   <context>
@@ -361,10 +402,6 @@
       <translation>Stíll</translation>
     </message>
     <message>
-      <source>Use system theme icons</source>
-      <translation>Nota þematáknmyndir kerfisins</translation>
-    </message>
-    <message>
       <source>Tabbar colors</source>
       <translation>Litir flipastiku</translation>
     </message>
@@ -513,12 +550,104 @@
       <translation>Veldu lit spilandi lags í spilunarlista:</translation>
     </message>
     <message>
+      <source>Window</source>
+      <translation>Gluggi</translation>
+    </message>
+    <message>
+      <source>Window text</source>
+      <translation>Texti glugga</translation>
+    </message>
+    <message>
+      <source>Base</source>
+      <translation>Grunnlína</translation>
+    </message>
+    <message>
+      <source>Alternate base</source>
+      <translation>Önnur grunnlína</translation>
+    </message>
+    <message>
+      <source>Tooltip base</source>
+      <translation>Grunnlína ábendingar</translation>
+    </message>
+    <message>
+      <source>Tooltip text</source>
+      <translation>Texti ábendingar</translation>
+    </message>
+    <message>
+      <source>Placeholder text</source>
+      <translation>Frátökutexti</translation>
+    </message>
+    <message>
+      <source>Text</source>
+      <translation>Texti</translation>
+    </message>
+    <message>
+      <source>Button</source>
+      <translation>Hnappur</translation>
+    </message>
+    <message>
+      <source>Button text</source>
+      <translation>Texti hnapps</translation>
+    </message>
+    <message>
+      <source>Bright text</source>
+      <translation>Bjartur texti</translation>
+    </message>
+    <message>
+      <source>Select color</source>
+      <translation>Veldu lit</translation>
+    </message>
+    <message>
       <source>Select background image</source>
       <translation>Veldu bakgrunnsmynd</translation>
     </message>
     <message>
-      <source>You need to restart Strawberry for this setting to take affect.</source>
-      <translation type="unfinished">You need to restart Strawberry for this setting to take affect.</translation>
+      <source>Colors</source>
+      <translation>Litir</translation>
+    </message>
+    <message>
+      <source>&amp;Use the system default color set</source>
+      <translation>&amp;Nota sjálfgefið litastef kerfisins</translation>
+    </message>
+    <message>
+      <source>Use a custom color set</source>
+      <translation>Nota sérsniðið litasett</translation>
+    </message>
+    <message>
+      <source>Set a custom color set suitable for a dark theme</source>
+      <translation>Stilla sérsniðið litasett sem hentar dökku þema</translation>
+    </message>
+    <message>
+      <source>Dark mode</source>
+      <translation>Dökkur hamur</translation>
+    </message>
+    <message>
+      <source>Reset the custom color set to the system default colors</source>
+      <translation>Endurstilla sjálfgefna litasettið á sjálfgefna liti kerfisins</translation>
+    </message>
+    <message>
+      <source>Reset to default</source>
+      <translation>Endurstilla á sjálfgefið</translation>
+    </message>
+    <message>
+      <source>You might need to restart Strawberry for this setting to fully apply</source>
+      <translation>Þú gætir þurft að endurræsa Strawberry til að þessi stilling taki gildi að fullu</translation>
+    </message>
+    <message>
+      <source>You need to restart Strawberry for this setting to take affect</source>
+      <translation>Þú þarft að endurræsa Strawberry til að þessi stilling taki gildi</translation>
+    </message>
+    <message>
+      <source>System icons</source>
+      <translation>Kerfistáknmyndir</translation>
+    </message>
+    <message>
+      <source>Changing colors is only supported with some styles</source>
+      <translation>Einungis er hægt að breyta litum með sumum stílum</translation>
+    </message>
+    <message>
+      <source>Dark colors</source>
+      <translation>Dökkir litir</translation>
     </message>
   </context>
   <context>
@@ -697,7 +826,23 @@
     </message>
     <message>
       <source>You need to restart Strawberry for this setting to take affect</source>
-      <translation type="unfinished">You need to restart Strawberry for this setting to take affect</translation>
+      <translation>Þú þarft að endurræsa Strawberry til að þessi stilling taki gildi</translation>
+    </message>
+    <message>
+      <source>Map the volume slider to a decibel scale so that perceived loudness changes evenly. Each 1% step equals 0.5 dB, 100% is 0 dB and 0% is silence.</source>
+      <translation type="unfinished">Map the volume slider to a decibel scale so that perceived loudness changes evenly. Each 1% step equals 0.5 dB, 100% is 0 dB and 0% is silence.</translation>
+    </message>
+    <message>
+      <source>Exponential volume scaling</source>
+      <translation>Veldisfall á kvörðun hljóðstyrks</translation>
+    </message>
+    <message>
+      <source>Device warm-up</source>
+      <translation>Upphitun tækis</translation>
+    </message>
+    <message>
+      <source>Delay between opening the audio device and starting playback, to avoid the start of the track being cut off while the device (DAC) is still becoming ready.  Set to 0 to disable.</source>
+      <translation type="unfinished">Delay between opening the audio device and starting playback, to avoid the start of the track being cut off while the device (DAC) is still becoming ready.  Set to 0 to disable.</translation>
     </message>
   </context>
   <context>
@@ -843,19 +988,23 @@
     <name>CDDASongLoader</name>
     <message>
       <source>Could not create cdiocddasrc</source>
-      <translation type="unfinished">Could not create cdiocddasrc</translation>
+      <translation>Gat ekki búið til cdiocddasrc</translation>
     </message>
     <message>
       <source>Error while setting CDDA device to ready state.</source>
-      <translation type="unfinished">Error while setting CDDA device to ready state.</translation>
+      <translation>Villa við að setja CDDA-tæki í tilbúið-stöðu.</translation>
     </message>
     <message>
       <source>Error while setting CDDA device to pause state.</source>
-      <translation type="unfinished">Error while setting CDDA device to pause state.</translation>
+      <translation>Villa við að setja CDDA-tæki í bið-stöðu.</translation>
+    </message>
+    <message>
+      <source>The &apos;track&apos; format is not supported by GStreamer.</source>
+      <translation>GStreamer styður ekki &apos;track&apos; snið.</translation>
     </message>
     <message>
       <source>Error while querying CDDA tracks.</source>
-      <translation type="unfinished">Error while querying CDDA tracks.</translation>
+      <translation>Villa við að lesa CDDA-spor.</translation>
     </message>
   </context>
   <context>
@@ -921,27 +1070,27 @@
     </message>
     <message>
       <source>Any rating</source>
-      <translation type="unfinished">Any rating</translation>
+      <translation>Hvaða einkunn sem er</translation>
     </message>
     <message>
       <source>Rating non null</source>
-      <translation type="unfinished">Rating non null</translation>
+      <translation>Einkunn ekki núll</translation>
     </message>
     <message>
       <source>Rating greater than 1 star</source>
-      <translation type="unfinished">Rating greater than 1 star</translation>
+      <translation>Einkunn hærri en 1 stjarna</translation>
     </message>
     <message>
       <source>Rating greater than 2 stars</source>
-      <translation type="unfinished">Rating greater than 2 stars</translation>
+      <translation>Einkunn hærri en 2 stjörnur</translation>
     </message>
     <message>
       <source>Rating greater than 3 stars</source>
-      <translation type="unfinished">Rating greater than 3 stars</translation>
+      <translation>Einkunn hærri en 3 stjörnur</translation>
     </message>
     <message>
       <source>Rating greater than 4 stars</source>
-      <translation type="unfinished">Rating greater than 4 stars</translation>
+      <translation>Einkunn hærri en 4 stjörnur</translation>
     </message>
     <message>
       <source>Group by</source>
@@ -949,11 +1098,11 @@
     </message>
     <message>
       <source>Filter by age</source>
-      <translation type="unfinished">Filter by age</translation>
+      <translation>Sía eftir aldri</translation>
     </message>
     <message>
       <source>Filter by rating</source>
-      <translation type="unfinished">Filter by rating</translation>
+      <translation>Sía eftir einkunn</translation>
     </message>
     <message>
       <source>Display options</source>
@@ -1029,10 +1178,10 @@
     </message>
   </context>
   <context>
-    <name>CollectionLibrary</name>
+    <name>CollectionManager</name>
     <message>
-      <source>Support for sort tags artist, album, album artist, title, composer, and performer</source>
-      <translation type="unfinished">Support for sort tags artist, album, album artist, title, composer, and performer</translation>
+      <source>Support for sort tags artist, album, album artist, title, composer and performer</source>
+      <translation type="unfinished">Support for sort tags artist, album, album artist, title, composer and performer</translation>
     </message>
     <message>
       <source>Saving playcounts and ratings</source>
@@ -1140,7 +1289,7 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     </message>
     <message>
       <source>Skip leading articles (&quot;the&quot;, &quot;a&quot;, &quot;an&quot;) when sorting albums</source>
-      <translation type="unfinished">Skip leading articles (&quot;the&quot;, &quot;a&quot;, &quot;an&quot;) when sorting albums</translation>
+      <translation>Sleppa greinum á undan (&quot;the&quot;, &quot;a&quot;, &quot;an&quot;) þegar nöfnum hljómplatna er raðað</translation>
     </message>
     <message>
       <source>Use sort tags for sorting when available</source>
@@ -1212,15 +1361,7 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     </message>
   </context>
   <context>
-    <name>CollectionView</name>
-    <message>
-      <source>Your collection is empty!</source>
-      <translation>Safnið þitt er tómt!</translation>
-    </message>
-    <message>
-      <source>Click here to add some music</source>
-      <translation>Smelltu hér til að bæta við tónlist</translation>
-    </message>
+    <name>CollectionTreeView</name>
     <message>
       <source>Append to current playlist</source>
       <translation>Bæta við fyrirliggjandi spilunarlista</translation>
@@ -1244,6 +1385,17 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     <message>
       <source>Search for this</source>
       <translation>Leita að þessu</translation>
+    </message>
+  </context>
+  <context>
+    <name>CollectionView</name>
+    <message>
+      <source>Your collection is empty!</source>
+      <translation>Safnið þitt er tómt!</translation>
+    </message>
+    <message>
+      <source>Click here to add some music</source>
+      <translation>Smelltu hér til að bæta við tónlist</translation>
     </message>
     <message>
       <source>Organize files...</source>
@@ -1800,6 +1952,22 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
       <source>Embedded album cover art (%1)</source>
       <translation>Ívafin myndskreyting umslags (%1)</translation>
     </message>
+    <message>
+      <source>API Credentials</source>
+      <translation type="unfinished">API Credentials</translation>
+    </message>
+    <message>
+      <source>Use custom API credentials</source>
+      <translation type="unfinished">Use custom API credentials</translation>
+    </message>
+    <message>
+      <source>Client ID</source>
+      <translation type="unfinished">Client ID</translation>
+    </message>
+    <message>
+      <source>Client secret</source>
+      <translation type="unfinished">Client secret</translation>
+    </message>
   </context>
   <context>
     <name>CueParser</name>
@@ -2041,10 +2209,17 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     </message>
   </context>
   <context>
+    <name>DiscogsCoverProvider</name>
+    <message>
+      <source>Missing Discogs client ID and/or client secret</source>
+      <translation type="unfinished">Missing Discogs client ID and/or client secret</translation>
+    </message>
+  </context>
+  <context>
     <name>DiscordRichPresence</name>
     <message>
       <source>on </source>
-      <translation type="unfinished">on </translation>
+      <translation>á </translation>
     </message>
   </context>
   <context>
@@ -2071,7 +2246,61 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     </message>
   </context>
   <context>
-    <name>EditTagDialog</name>
+    <name>LyricsTab</name>
+    <message>
+      <source>Complete lyrics automatically</source>
+      <translation>Klára lagatexta sjálfkrafa</translation>
+    </message>
+    <message>
+      <source>Lyrics</source>
+      <translation>Lagatextar</translation>
+    </message>
+  </context>
+  <context>
+    <name>SongEditor</name>
+    <message>
+      <source>(different across multiple songs)</source>
+      <translation>(breytilegt yfir mörg lög)</translation>
+    </message>
+    <message>
+      <source>Lyrics</source>
+      <translation>Lagatextar</translation>
+    </message>
+    <message>
+      <source>Previous</source>
+      <translation>Fyrra</translation>
+    </message>
+    <message>
+      <source>Next</source>
+      <translation>Næsta</translation>
+    </message>
+    <message>
+      <source>Saving tracks</source>
+      <translation>Vista lög</translation>
+    </message>
+    <message>
+      <source>Could not write metadata to %1</source>
+      <translation>Ekki tókst að skrifa lýsigögn í %1</translation>
+    </message>
+    <message>
+      <source>Could not write metadata to %1: %2</source>
+      <translation>Ekki tókst að skrifa lýsigögn í %1: %2</translation>
+    </message>
+    <message>
+      <source>Loading tracks</source>
+      <translation>Hleð inn lögum</translation>
+    </message>
+    <message>
+      <source>loading...</source>
+      <translation>hleð inn...</translation>
+    </message>
+    <message>
+      <source>Not found.</source>
+      <translation>Fannst ekki.</translation>
+    </message>
+  </context>
+  <context>
+    <name>TagEditor</name>
     <message>
       <source>Edit track information</source>
       <translation>Breyta upplýsingum um lag</translation>
@@ -2359,39 +2588,39 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     </message>
     <message>
       <source>ID3v2 version:</source>
-      <translation type="unfinished">ID3v2 version:</translation>
+      <translation>ID3v2 útgáfa:</translation>
     </message>
     <message>
       <source>2.3</source>
-      <translation type="unfinished">2.3</translation>
+      <translation>2.3</translation>
     </message>
     <message>
       <source>2.4</source>
-      <translation type="unfinished">2.4</translation>
+      <translation>2.4</translation>
     </message>
     <message>
       <source>Performer sort</source>
-      <translation type="unfinished">Performer sort</translation>
+      <translation>Röðun eftir flytjanda</translation>
     </message>
     <message>
       <source>Title sort</source>
-      <translation type="unfinished">Title sort</translation>
+      <translation>Röðun eftir heiti</translation>
     </message>
     <message>
       <source>Album artist sort</source>
-      <translation type="unfinished">Album artist sort</translation>
+      <translation>Röðun eftir flytjanda hljómplötu</translation>
     </message>
     <message>
       <source>Artist sort</source>
-      <translation type="unfinished">Artist sort</translation>
+      <translation>Röðun eftir listamanni</translation>
     </message>
     <message>
       <source>Album sort</source>
-      <translation type="unfinished">Album sort</translation>
+      <translation>Röðun eftir hljómplötu</translation>
     </message>
     <message>
       <source>Composer sort</source>
-      <translation type="unfinished">Composer sort</translation>
+      <translation>Röðun eftir höfundi</translation>
     </message>
   </context>
   <context>
@@ -2643,43 +2872,43 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     <name>FileViewTree</name>
     <message>
       <source>Append to current playlist</source>
-      <translation type="unfinished">Append to current playlist</translation>
+      <translation>Bæta við fyrirliggjandi spilunarlista</translation>
     </message>
     <message>
       <source>Replace current playlist</source>
-      <translation type="unfinished">Replace current playlist</translation>
+      <translation>Skipta út fyrirliggjandi spilunarlista</translation>
     </message>
     <message>
       <source>Open in new playlist</source>
-      <translation type="unfinished">Open in new playlist</translation>
+      <translation>Opna í nýjum spilunarlista</translation>
     </message>
     <message>
       <source>Copy to collection...</source>
-      <translation type="unfinished">Copy to collection...</translation>
+      <translation>Afrita í safn...</translation>
     </message>
     <message>
       <source>Move to collection...</source>
-      <translation type="unfinished">Move to collection...</translation>
+      <translation>Færa í safn...</translation>
     </message>
     <message>
       <source>Copy to device...</source>
-      <translation type="unfinished">Copy to device...</translation>
+      <translation>Afrita á tæki...</translation>
     </message>
     <message>
       <source>Delete from disk...</source>
-      <translation type="unfinished">Delete from disk...</translation>
+      <translation>Eyða af diski...</translation>
     </message>
     <message>
       <source>Edit track information...</source>
-      <translation type="unfinished">Edit track information...</translation>
+      <translation>Breyta upplýsingum um lag...</translation>
     </message>
     <message>
       <source>Show in file browser...</source>
-      <translation type="unfinished">Show in file browser...</translation>
+      <translation>Sýna í skráavafra...</translation>
     </message>
     <message>
       <source>Files</source>
-      <translation type="unfinished">Files</translation>
+      <translation>Skrár</translation>
     </message>
   </context>
   <context>
@@ -2725,6 +2954,13 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     <message>
       <source>An error occurred loading the iTunes database</source>
       <translation>Villa kom upp við hleðslu iTunes gagnagrunns</translation>
+    </message>
+  </context>
+  <context>
+    <name>GeniusLyricsProvider</name>
+    <message>
+      <source>Missing Genius client ID and/or client secret</source>
+      <translation type="unfinished">Missing Genius client ID and/or client secret</translation>
     </message>
   </context>
   <context>
@@ -3002,6 +3238,10 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
       <source>Separate albums by grouping tag</source>
       <translation>Aðgreina hljómplötur með hópunarmerki</translation>
     </message>
+    <message>
+      <source>Original year - Album - Disc</source>
+      <translation>Upprunaár - Hljómplata - Diskur</translation>
+    </message>
   </context>
   <context>
     <name>GstEngine</name>
@@ -3011,108 +3251,49 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     </message>
   </context>
   <context>
-    <name>LastFMImport</name>
-    <message>
-      <source>Missing username, please login to last.fm first!</source>
-      <translation>Vantar notandanafn, skráðu þig fyrst inn á last.fm!</translation>
-    </message>
-  </context>
-  <context>
-    <name>LastFMImportDialog</name>
-    <message>
-      <source>Import data from last.fm</source>
-      <translation>Flytja inn gögn frá last.fm</translation>
-    </message>
-    <message>
-      <source>Choose data to import from last.fm</source>
-      <translation>Veldu gögn sem á að flytja inn frá last.fm</translation>
-    </message>
-    <message>
-      <source>Last played</source>
-      <translation>Síðast spilað</translation>
-    </message>
-    <message>
-      <source>Play counts</source>
-      <translation>Fjöldi spilana</translation>
-    </message>
-    <message>
-      <source>Warning: Play counts and last played from last.fm will completely replace the same data for the matched songs. Play counts will replace the data based on artist and song title for the same albums! Please backup your database before you start.</source>
-      <translation>Aðvörun: Spilanafjöldi og síðast spilað frá last.fm mun skipta alveg út sömu gögnum fyrir lögin sem samsvara. Spilanafjöldi mun skipta út sömu gögnum byggðum á flytjanda og titli lags fyrir sömu hljómplötur! Taktu öryggisafrit af gagnagrunninum þínum áður en þú byrjar.</translation>
-    </message>
-    <message>
-      <source>Go!</source>
-      <translation>Fara!</translation>
-    </message>
-    <message>
-      <source>Close</source>
-      <translation>Loka</translation>
-    </message>
-    <message>
-      <source>Cancel</source>
-      <translation>Hætta við</translation>
-    </message>
-    <message>
-      <source>Receiving initial data from last.fm...</source>
-      <translation>Tek á móti frumgögnum frá last.fm...</translation>
-    </message>
-    <message>
-      <source>Receiving playcount for %1 songs and last played for %2 songs.</source>
-      <translation>Næ í spilanafjölda fyrir %1 lög og síðast spilað fyrir %2 lög.</translation>
-    </message>
-    <message>
-      <source>Receiving last played for %1 songs.</source>
-      <translation>Næ í síðast spilað fyrir %1 lög.</translation>
-    </message>
-    <message>
-      <source>Receiving playcounts for %1 songs.</source>
-      <translation>Næ í spilunarfjölda fyrir %1 lög...</translation>
-    </message>
-    <message>
-      <source>Playcounts for %1 songs and last played for %2 songs received.</source>
-      <translation>Náð í spilanafjölda fyrir %1 lög og síðast spilað fyrir %2 lög.</translation>
-    </message>
-    <message>
-      <source>Last played for %1 songs received.</source>
-      <translation>Náð í síðast spilað fyrir %1 lög.</translation>
-    </message>
-    <message>
-      <source>Playcounts for %1 songs received.</source>
-      <translation>Náð í spilanafjölda fyrir %1 lög.</translation>
-    </message>
-  </context>
-  <context>
     <name>LastFMScrobbler</name>
     <message>
+      <source>Missing Last.fm API key and/or API secret</source>
+      <translation type="unfinished">Missing Last.fm API key and/or API secret</translation>
+    </message>
+    <message>
       <source>%1 Scrobbler Authentication</source>
-      <translation type="unfinished">%1 Scrobbler Authentication</translation>
+      <translation>Auðkenning fyrir %1 Scrobbler-hlustunarvenjur</translation>
     </message>
     <message>
       <source>Open URL in web browser?</source>
-      <translation type="unfinished">Open URL in web browser?</translation>
+      <translation>Opna slóð í vafra?</translation>
     </message>
     <message>
       <source>Press &quot;Save&quot; to copy the URL to clipboard and manually open it in a web browser.</source>
-      <translation type="unfinished">Press &quot;Save&quot; to copy the URL to clipboard and manually open it in a web browser.</translation>
+      <translation>Ýttu á &quot;Vista&quot; til að afrita slóðina á klippispjald og opnaðu hana handvirkt í vafra.</translation>
     </message>
     <message>
       <source>Could not open URL. Please open this URL in your browser</source>
-      <translation type="unfinished">Could not open URL. Please open this URL in your browser</translation>
+      <translation>Gat ekki opnað slóð. Opnaðu þessa slóð í vafranum þínum</translation>
     </message>
     <message>
       <source>Invalid reply from web browser. Missing token.</source>
-      <translation type="unfinished">Invalid reply from web browser. Missing token.</translation>
+      <translation>Fékk ógilt svar frá vafra. Vantar teikn.</translation>
     </message>
     <message>
       <source>Received invalid reply from web browser. Try another browser.</source>
-      <translation type="unfinished">Received invalid reply from web browser. Try another browser.</translation>
+      <translation>Fékk ógilt svar frá vafra. Prófaðu annan vafra.</translation>
     </message>
     <message>
       <source>Scrobbler %1 is not authenticated!</source>
-      <translation type="unfinished">Scrobbler %1 is not authenticated!</translation>
+      <translation>Ekki er auðkennt á %1 scrobbler-hlustunarvenjur!</translation>
     </message>
     <message>
       <source>Scrobbler %1 error: %2</source>
-      <translation type="unfinished">Scrobbler %1 error: %2</translation>
+      <translation>Villa í Scrobbler-hlustunarvenjum %1: %2</translation>
+    </message>
+  </context>
+  <context>
+    <name>LastFmCoverProvider</name>
+    <message>
+      <source>Missing Last.fm API key and/or API secret</source>
+      <translation type="unfinished">Missing Last.fm API key and/or API secret</translation>
     </message>
   </context>
   <context>
@@ -3131,6 +3312,10 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
   </context>
   <context>
     <name>ListenBrainzScrobbler</name>
+    <message>
+      <source>Missing ListenBrainz client ID and/or client secret</source>
+      <translation type="unfinished">Missing ListenBrainz client ID and/or client secret</translation>
+    </message>
     <message>
       <source>Unable to scrobble %1 - %2 because of error: %3</source>
       <translation>Tekst ekki að skrá hlustunarvenjur %1 - %2 vegna villu: %3</translation>
@@ -3212,6 +3397,22 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     <message>
       <source>Authentication failed</source>
       <translation>Auðkenning mistókst</translation>
+    </message>
+    <message>
+      <source>API Credentials</source>
+      <translation type="unfinished">API Credentials</translation>
+    </message>
+    <message>
+      <source>Use custom API credentials</source>
+      <translation type="unfinished">Use custom API credentials</translation>
+    </message>
+    <message>
+      <source>Client ID</source>
+      <translation type="unfinished">Client ID</translation>
+    </message>
+    <message>
+      <source>Client secret</source>
+      <translation type="unfinished">Client secret</translation>
     </message>
   </context>
   <context>
@@ -3343,10 +3544,6 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     <message>
       <source>S&amp;huffle playlist</source>
       <translation>Sto&amp;kka spilunarlista</translation>
-    </message>
-    <message>
-      <source>Ctrl+H</source>
-      <translation>Ctrl+H</translation>
     </message>
     <message>
       <source>&amp;Add file...</source>
@@ -3499,10 +3696,6 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     <message>
       <source>Show sidebar</source>
       <translation>Birta hliðarspjald</translation>
-    </message>
-    <message>
-      <source>Import data from last.fm...</source>
-      <translation>Flytja inn gögn frá last.fm</translation>
     </message>
     <message>
       <source>Context</source>
@@ -3736,6 +3929,26 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
       <source>Collection rescan notice</source>
       <translation>Tilkynning um skönnun á tónlistarsafni</translation>
     </message>
+    <message>
+      <source>Ctrl+Shift+H</source>
+      <translation>Ctrl+Shift+H</translation>
+    </message>
+    <message>
+      <source>Go to last playlist tab</source>
+      <translation type="unfinished">Go to last playlist tab</translation>
+    </message>
+    <message>
+      <source>Go to active playlist tab</source>
+      <translation type="unfinished">Go to active playlist tab</translation>
+    </message>
+    <message>
+      <source>Close current playlist tab</source>
+      <translation type="unfinished">Close current playlist tab</translation>
+    </message>
+    <message>
+      <source>Ctrl+B</source>
+      <translation type="unfinished">Ctrl+B</translation>
+    </message>
   </context>
   <context>
     <name>MessageDialog</name>
@@ -3756,25 +3969,10 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     </message>
   </context>
   <context>
-    <name>MoodbarProxyStyle</name>
-    <message>
-      <source>Show moodbar</source>
-      <translation>Birta skapbrigðastiku</translation>
-    </message>
-    <message>
-      <source>Moodbar style</source>
-      <translation>Stíll skapbrigðastiku</translation>
-    </message>
-  </context>
-  <context>
     <name>MoodbarSettingsPage</name>
     <message>
       <source>Moodbar</source>
       <translation>Skapbrigðastika</translation>
-    </message>
-    <message>
-      <source>Show a moodbar in the track progress bar</source>
-      <translation>Birta skapbrigðastiku í framvindustiku lags</translation>
     </message>
     <message>
       <source>Moodbar style</source>
@@ -3783,10 +3981,6 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     <message>
       <source>Save the .mood files directly in the songs folders</source>
       <translation>Vista .mood skrár beint í möppum laga</translation>
-    </message>
-    <message>
-      <source>Enabled</source>
-      <translation>Virkt</translation>
     </message>
   </context>
   <context>
@@ -3821,6 +4015,13 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     <message>
       <source>Error connecting MTP device %1: %2</source>
       <translation>Villa við að tengja MTP-tæki %1: %2</translation>
+    </message>
+  </context>
+  <context>
+    <name>MusixmatchLyricsProvider</name>
+    <message>
+      <source>Missing Musixmatch client ID and/or client secret</source>
+      <translation type="unfinished">Missing Musixmatch client ID and/or client secret</translation>
     </message>
   </context>
   <context>
@@ -3868,6 +4069,10 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     <message>
       <source>Use proxy settings for streaming</source>
       <translation>Nota stillingar milliþjóns fyrir streymi</translation>
+    </message>
+    <message>
+      <source>Only HTTP proxy is supported for streaming.</source>
+      <translation type="unfinished">Only HTTP proxy is supported for streaming.</translation>
     </message>
   </context>
   <context>
@@ -4099,42 +4304,54 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     </message>
     <message>
       <source>Discord</source>
-      <translation type="unfinished">Discord</translation>
+      <translation>Discord</translation>
     </message>
     <message>
       <source>Enable Rich Presence</source>
-      <translation type="unfinished">Enable Rich Presence</translation>
+      <translation>Virkjaðu Rich Presence</translation>
     </message>
     <message>
       <source>&quot;Listening to...&quot;</source>
-      <translation type="unfinished">&quot;Listening to...&quot;</translation>
+      <translation>&quot;Hlusta á...&quot;</translation>
     </message>
     <message>
       <source>Strawberry</source>
-      <translation type="unfinished">Strawberry</translation>
+      <translation>Strawberry</translation>
     </message>
     <message>
       <source>Artist name</source>
-      <translation type="unfinished">Artist name</translation>
+      <translation>Nafn flytjanda</translation>
     </message>
     <message>
       <source>Song title</source>
-      <translation type="unfinished">Song title</translation>
+      <translation>Heiti lags</translation>
     </message>
   </context>
   <context>
     <name>OAuthenticator</name>
     <message>
+      <source>Missing client ID</source>
+      <translation type="unfinished">Missing client ID</translation>
+    </message>
+    <message>
+      <source>Missing client secret</source>
+      <translation type="unfinished">Missing client secret</translation>
+    </message>
+    <message>
+      <source>Invalid redirect URL</source>
+      <translation type="unfinished">Invalid redirect URL</translation>
+    </message>
+    <message>
       <source>Authentication</source>
-      <translation type="unfinished">Authentication</translation>
+      <translation>Auðkenning</translation>
     </message>
     <message>
       <source>Please open this URL in your browser</source>
-      <translation type="unfinished">Please open this URL in your browser</translation>
+      <translation>Opnaðu þessa slóð í vafranum þínum</translation>
     </message>
     <message>
       <source>Received invalid reply from web browser.</source>
-      <translation type="unfinished">Received invalid reply from web browser.</translation>
+      <translation>Fékk ógilt svar frá vafra.</translation>
     </message>
     <message>
       <source>Redirect URL is missing query.</source>
@@ -4192,6 +4409,14 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
       <translation>Hljóðstyrkur %1%</translation>
     </message>
     <message>
+      <source>Muted</source>
+      <translation type="unfinished">Muted</translation>
+    </message>
+    <message>
+      <source>Unmuted</source>
+      <translation type="unfinished">Unmuted</translation>
+    </message>
+    <message>
       <source>Don&apos;t shuffle</source>
       <translation>Ekki stokka</translation>
     </message>
@@ -4232,8 +4457,19 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
       <translation>Stoppa eftir öll lög</translation>
     </message>
     <message>
-      <source>Intro tracks</source>
-      <translation>Kynningarlög</translation>
+      <source>Scan tracks</source>
+      <translation type="unfinished">Scan tracks</translation>
+    </message>
+  </context>
+  <context>
+    <name>OpenTidalCoverProvider</name>
+    <message>
+      <source>Missing OpenTidal client ID and/or client secret.</source>
+      <translation type="unfinished">Missing OpenTidal client ID and/or client secret.</translation>
+    </message>
+    <message>
+      <source>Authentication failed: %1</source>
+      <translation type="unfinished">Authentication failed: %1</translation>
     </message>
   </context>
   <context>
@@ -4426,11 +4662,11 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     </message>
     <message>
       <source>File %1 does not exist</source>
-      <translation type="unfinished">File %1 does not exist</translation>
+      <translation>Skráin %1 er ekki til</translation>
     </message>
     <message>
       <source>Could not read file %1: %2</source>
-      <translation type="unfinished">Could not read file %1: %2</translation>
+      <translation>Tókst ekki að lesa skrána %1: %2</translation>
     </message>
   </context>
   <context>
@@ -4468,7 +4704,7 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     </message>
     <message>
       <source>Title Sort</source>
-      <translation type="unfinished">Title Sort</translation>
+      <translation>Röðun eftir heiti</translation>
     </message>
     <message>
       <source>Artist</source>
@@ -4476,7 +4712,7 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     </message>
     <message>
       <source>Artist Sort</source>
-      <translation type="unfinished">Artist Sort</translation>
+      <translation>Röðun eftir listamanni</translation>
     </message>
     <message>
       <source>Album</source>
@@ -4484,7 +4720,7 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     </message>
     <message>
       <source>Album Sort</source>
-      <translation type="unfinished">Album Sort</translation>
+      <translation>Röðun eftir hljómplötu</translation>
     </message>
     <message>
       <source>Track</source>
@@ -4516,7 +4752,7 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     </message>
     <message>
       <source>Album Artist Sort</source>
-      <translation type="unfinished">Album Artist Sort</translation>
+      <translation>Röðun eftir flytjanda hljómplötu</translation>
     </message>
     <message>
       <source>Composer</source>
@@ -4524,7 +4760,7 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     </message>
     <message>
       <source>Composer Sort</source>
-      <translation type="unfinished">Composer Sort</translation>
+      <translation>Röðun eftir höfundi</translation>
     </message>
     <message>
       <source>Performer</source>
@@ -4532,7 +4768,7 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     </message>
     <message>
       <source>Performer Sort</source>
-      <translation type="unfinished">Performer Sort</translation>
+      <translation>Röðun eftir flytjanda</translation>
     </message>
     <message>
       <source>Grouping</source>
@@ -4596,11 +4832,11 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     </message>
     <message>
       <source>Moodbar</source>
-      <translation type="unfinished">Moodbar</translation>
+      <translation>Skapbrigðastika</translation>
     </message>
     <message>
       <source>BPM</source>
-      <translation type="unfinished">BPM</translation>
+      <translation>BPM</translation>
     </message>
     <message>
       <source>Mood</source>
@@ -4612,7 +4848,7 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     </message>
     <message>
       <source>URL</source>
-      <translation type="unfinished">URL</translation>
+      <translation>Vefslóð</translation>
     </message>
     <message>
       <source>CUE</source>
@@ -4685,6 +4921,22 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     <message>
       <source>&amp;Lock rating</source>
       <translation>&amp;Læsa einkunn</translation>
+    </message>
+    <message>
+      <source>Sor&amp;t</source>
+      <translation type="unfinished">Sor&amp;t</translation>
+    </message>
+    <message>
+      <source>&amp;Ascending</source>
+      <translation type="unfinished">&amp;Ascending</translation>
+    </message>
+    <message>
+      <source>&amp;Descending</source>
+      <translation type="unfinished">&amp;Descending</translation>
+    </message>
+    <message>
+      <source>&amp;Clear sorting</source>
+      <translation type="unfinished">&amp;Clear sorting</translation>
     </message>
     <message>
       <source>&amp;Align text</source>
@@ -4894,10 +5146,6 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
       <translation>Stoppa eftir hvert lag</translation>
     </message>
     <message>
-      <source>Intro tracks</source>
-      <translation>Kynningarlög</translation>
-    </message>
-    <message>
       <source>Don&apos;t shuffle</source>
       <translation>Ekki stokka</translation>
     </message>
@@ -4916,6 +5164,10 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     <message>
       <source>Shuffle grouping</source>
       <translation type="unfinished">Shuffle grouping</translation>
+    </message>
+    <message>
+      <source>Scan tracks</source>
+      <translation type="unfinished">Scan tracks</translation>
     </message>
   </context>
   <context>
@@ -5007,6 +5259,26 @@ Ef engar samsvaranir finnast, verður notast víð stærstu myndina í möppunni
     <message>
       <source>Write metadata when saving playlists</source>
       <translation>Skrifa lýsigögn þegar spilunarlistar eru vistaðir</translation>
+    </message>
+    <message>
+      <source>Scan mode</source>
+      <translation type="unfinished">Scan mode</translation>
+    </message>
+    <message>
+      <source>Playing time (seconds)</source>
+      <translation type="unfinished">Playing time (seconds)</translation>
+    </message>
+    <message>
+      <source>The time played before and after the position time selected in seconds (0 for playing the complete track)</source>
+      <translation type="unfinished">The time played before and after the position time selected in seconds (0 for playing the complete track)</translation>
+    </message>
+    <message>
+      <source>Interest position (percent of track length)</source>
+      <translation type="unfinished">Interest position (percent of track length)</translation>
+    </message>
+    <message>
+      <source>The position time reference selected in percent of the track length</source>
+      <translation type="unfinished">The position time reference selected in percent of the track length</translation>
     </message>
   </context>
   <context>
@@ -5217,7 +5489,7 @@ Ertu viss um að þú viljir halda áfram?</translation>
     </message>
     <message>
       <source>Create fingerprint</source>
-      <translation type="unfinished">Create fingerprint</translation>
+      <translation>Útbúa fingrafar</translation>
     </message>
     <message>
       <source>Failed to create directory %1.</source>
@@ -5325,7 +5597,7 @@ Ertu viss um að þú viljir halda áfram?</translation>
     </message>
     <message>
       <source>Could not save file</source>
-      <translation type="unfinished">Could not save file</translation>
+      <translation>Tókst ekki að vista skrá</translation>
     </message>
     <message>
       <source>Unknown error</source>
@@ -5568,11 +5840,11 @@ Ertu viss um að þú viljir halda áfram?</translation>
     <name>QobuzMetadataRequest</name>
     <message>
       <source>Not authenticated</source>
-      <translation type="unfinished">Not authenticated</translation>
+      <translation>Ekki auðkennt</translation>
     </message>
     <message>
       <source>No track ID</source>
-      <translation type="unfinished">No track ID</translation>
+      <translation>Ekkert auðkenni spors</translation>
     </message>
   </context>
   <context>
@@ -5692,10 +5964,6 @@ Ertu viss um að þú viljir halda áfram?</translation>
       <translation>Virkja</translation>
     </message>
     <message>
-      <source>Authentication</source>
-      <translation>Auðkenning</translation>
-    </message>
-    <message>
       <source>App ID</source>
       <translation>Auðkenni forrits</translation>
     </message>
@@ -5744,16 +6012,16 @@ Ertu viss um að þú viljir halda áfram?</translation>
       <translation>Ófullgerð uppsetning</translation>
     </message>
     <message>
-      <source>Missing app id. Please fetch credentials first.</source>
-      <translation type="unfinished">Missing app id. Please fetch credentials first.</translation>
+      <source>Missing app id. Please fetch API credentials first.</source>
+      <translation type="unfinished">Missing app id. Please fetch API credentials first.</translation>
     </message>
     <message>
-      <source>Missing app secret. Please fetch credentials first.</source>
-      <translation type="unfinished">Missing app secret. Please fetch credentials first.</translation>
+      <source>Missing app secret. Please fetch API credentials first.</source>
+      <translation type="unfinished">Missing app secret. Please fetch API credentials first.</translation>
     </message>
     <message>
-      <source>Missing private key. Please fetch credentials first.</source>
-      <translation type="unfinished">Missing private key. Please fetch credentials first.</translation>
+      <source>Missing private key. Please fetch API credentials first.</source>
+      <translation type="unfinished">Missing private key. Please fetch API credentials first.</translation>
     </message>
     <message>
       <source>Authentication failed</source>
@@ -5761,23 +6029,19 @@ Ertu viss um að þú viljir halda áfram?</translation>
     </message>
     <message>
       <source>Fetching...</source>
-      <translation type="unfinished">Fetching...</translation>
+      <translation>Sæki...</translation>
     </message>
     <message>
-      <source>Credentials fetched</source>
-      <translation type="unfinished">Credentials fetched</translation>
+      <source>API credentials fetched</source>
+      <translation type="unfinished">API credentials fetched</translation>
     </message>
     <message>
-      <source>Credentials have been successfully fetched. Click Login to authenticate via your browser.</source>
-      <translation type="unfinished">Credentials have been successfully fetched. Click Login to authenticate via your browser.</translation>
+      <source>API credentials have been successfully fetched. Click Login to authenticate via your browser.</source>
+      <translation type="unfinished">API credentials have been successfully fetched. Click Login to authenticate via your browser.</translation>
     </message>
     <message>
       <source>Credential fetch failed</source>
       <translation type="unfinished">Credential fetch failed</translation>
-    </message>
-    <message>
-      <source>Fetch Credentials</source>
-      <translation type="unfinished">Fetch Credentials</translation>
     </message>
     <message>
       <source>Remove (Remastered), etc from song titles</source>
@@ -5785,11 +6049,19 @@ Ertu viss um að þú viljir halda áfram?</translation>
     </message>
     <message>
       <source>Private key</source>
-      <translation type="unfinished">Private key</translation>
+      <translation>Einkalykill</translation>
     </message>
     <message>
       <source>Automatically fetch app ID, app secret and private key from Qobuz web player</source>
       <translation type="unfinished">Automatically fetch app ID, app secret and private key from Qobuz web player</translation>
+    </message>
+    <message>
+      <source>API Credentials</source>
+      <translation type="unfinished">API Credentials</translation>
+    </message>
+    <message>
+      <source>Fetch API Credentials</source>
+      <translation type="unfinished">Fetch API Credentials</translation>
     </message>
   </context>
   <context>
@@ -5853,10 +6125,162 @@ Ertu viss um að þú viljir halda áfram?</translation>
     </message>
   </context>
   <context>
+    <name>RadioBrowserSearchModel</name>
+    <message>
+      <source>Name</source>
+      <translation>Nafn</translation>
+    </message>
+    <message>
+      <source>Country</source>
+      <translation>Land</translation>
+    </message>
+    <message>
+      <source>Tags</source>
+      <translation>Merki</translation>
+    </message>
+    <message>
+      <source>Codec</source>
+      <translation>Kóðunarlykill</translation>
+    </message>
+  </context>
+  <context>
+    <name>RadioBrowserSearchView</name>
+    <message>
+      <source>Load more...</source>
+      <translation>Hlaða inn fleiru...</translation>
+    </message>
+    <message>
+      <source>Search for radio stations using radio-browser.info</source>
+      <translation type="unfinished">Search for radio stations using radio-browser.info</translation>
+    </message>
+    <message>
+      <source>Search radio stations...</source>
+      <translation>Leita að útvarpsstöðvum...</translation>
+    </message>
+    <message>
+      <source>All countries</source>
+      <translation>Öll lönd</translation>
+    </message>
+    <message>
+      <source>By votes</source>
+      <translation>Eftir atkvæðum</translation>
+    </message>
+    <message>
+      <source>By clicks</source>
+      <translation>Eftir smellum</translation>
+    </message>
+    <message>
+      <source>By name</source>
+      <translation>Eftir heiti</translation>
+    </message>
+    <message>
+      <source>By bitrate</source>
+      <translation>Eftir bitahraða</translation>
+    </message>
+    <message>
+      <source>Searching...</source>
+      <translation>Leita...</translation>
+    </message>
+    <message>
+      <source>No stations found.</source>
+      <translation>Engar stöðvar fundust.</translation>
+    </message>
+    <message>
+      <source>%1 stations found</source>
+      <translation>%1 stöð fannst</translation>
+    </message>
+    <message>
+      <source>Append to current playlist</source>
+      <translation>Bæta við fyrirliggjandi spilunarlista</translation>
+    </message>
+  </context>
+  <context>
+    <name>RadioBrowserService</name>
+    <message>
+      <source>No Radio Browser server available.</source>
+      <translation type="unfinished">No Radio Browser server available.</translation>
+    </message>
+    <message>
+      <source>Searching Radio Browser</source>
+      <translation type="unfinished">Searching Radio Browser</translation>
+    </message>
+    <message>
+      <source>Radio Browser search failed: %1</source>
+      <translation type="unfinished">Radio Browser search failed: %1</translation>
+    </message>
+  </context>
+  <context>
     <name>RadioParadiseService</name>
     <message>
       <source>Getting %1 channels</source>
       <translation>Sæki %1 rásir</translation>
+    </message>
+  </context>
+  <context>
+    <name>RadioSettingsPage</name>
+    <message>
+      <source>Radios</source>
+      <translation>Útvarpsstöðvar</translation>
+    </message>
+    <message>
+      <source>SomaFM</source>
+      <translation>SomaFM</translation>
+    </message>
+    <message>
+      <source>Stream quality:</source>
+      <translation>Gæði streymis:</translation>
+    </message>
+    <message>
+      <source>Radio Browser</source>
+      <translation type="unfinished">Radio Browser</translation>
+    </message>
+    <message>
+      <source>Search results limit:</source>
+      <translation type="unfinished">Search results limit:</translation>
+    </message>
+    <message>
+      <source>Hide broken stations</source>
+      <translation type="unfinished">Hide broken stations</translation>
+    </message>
+    <message>
+      <source>Default sort order:</source>
+      <translation>Sjálfgefin röðun:</translation>
+    </message>
+    <message>
+      <source>Default country:</source>
+      <translation>Sjálfgefið land:</translation>
+    </message>
+    <message>
+      <source>All countries</source>
+      <translation>Öll lönd</translation>
+    </message>
+    <message>
+      <source>Highest</source>
+      <translation>Hæsta</translation>
+    </message>
+    <message>
+      <source>High</source>
+      <translation>Hátt</translation>
+    </message>
+    <message>
+      <source>Low</source>
+      <translation>Lágt</translation>
+    </message>
+    <message>
+      <source>By votes</source>
+      <translation>Eftir atkvæðum</translation>
+    </message>
+    <message>
+      <source>By clicks</source>
+      <translation>Eftir smellum</translation>
+    </message>
+    <message>
+      <source>By name</source>
+      <translation>Eftir heiti</translation>
+    </message>
+    <message>
+      <source>By bitrate</source>
+      <translation>Eftir bitahraða</translation>
     </message>
   </context>
   <context>
@@ -5891,6 +6315,14 @@ Ertu viss um að þú viljir halda áfram?</translation>
     <message>
       <source>Form</source>
       <translation>Innfylliform</translation>
+    </message>
+    <message>
+      <source>Channels</source>
+      <translation>Rásir</translation>
+    </message>
+    <message>
+      <source>Radio Browser</source>
+      <translation type="unfinished">Radio Browser</translation>
     </message>
   </context>
   <context>
@@ -6156,6 +6588,18 @@ Ertu viss um að þú viljir halda áfram?</translation>
     <message>
       <source>Spotify</source>
       <translation>Spotify</translation>
+    </message>
+    <message>
+      <source>Use custom API credentials</source>
+      <translation type="unfinished">Use custom API credentials</translation>
+    </message>
+    <message>
+      <source>Client ID:</source>
+      <translation type="unfinished">Client ID:</translation>
+    </message>
+    <message>
+      <source>Client secret:</source>
+      <translation type="unfinished">Client secret:</translation>
     </message>
   </context>
   <context>
@@ -6444,46 +6888,7 @@ Ertu viss um að þú viljir halda áfram?</translation>
     </message>
     <message>
       <source>Restore defaults</source>
-      <translation type="unfinished">Restore defaults</translation>
-    </message>
-  </context>
-  <context>
-    <name>SnapDialog</name>
-    <message>
-      <source>Strawberry is running as a Snap</source>
-      <translation>Strawberry er að keyra sem Snap-pakki</translation>
-    </message>
-    <message>
-      <source>It is detected that Strawberry is running as a Snap</source>
-      <translation>Það greindist að Strawberry sé að keyra sem Snap-pakki</translation>
-    </message>
-    <message>
-      <source>Strawberry is slower, and has restrictions when running as a Snap. Accessing the root filesystem (/) will not work. There also might be other restrictions such as accessing certain devices or network shares.</source>
-      <translation>Strawberry er hægvirkari og er með ýmsum takmörkunum þegar það er keyrt sem Snap-pakki. Aðgangur að rót skráakerfis (/) mun ekki virka. Það gætu einnig verið aðrar takmarkanir, til dæmis við aðgang að tilteknum tækjum eða sameignum á neti.</translation>
-    </message>
-    <message>
-      <source>For Ubuntu there is an official PPA repository available at %1.</source>
-      <translation>Fyrir Ubuntu er opinbert PPA-hugbúnaðarsafn tiltækt á %1.</translation>
-    </message>
-    <message>
-      <source>Official releases are available for Debian and Ubuntu which also work on most of their derivatives. See %1 for more information.</source>
-      <translation>Hægt er að fá opinberar útgáfur fyrir Debian og Ubuntu, sem virka einnig á afleiddum kerfum. Skoðaðu %1 til að fá frekari upplýsingar.</translation>
-    </message>
-    <message>
-      <source>For a better experience please consider the other options above.</source>
-      <translation>Þú ættir að íhuga aðra  valkosti hér að ofan sem gætu nýst þér betur.</translation>
-    </message>
-    <message>
-      <source>Copy your strawberry.conf and strawberry.db from your ~/snap directory to avoid losing configuration before you uninstall the snap:</source>
-      <translation>Afritaðu strawberry.conf og strawberry.db úr ~/snap möppunni þinni til að forðast að tapa grunnstillingunum þínum áður en þú fjarlægir snap-pakkann:</translation>
-    </message>
-    <message>
-      <source>Uninstall the snap with:</source>
-      <translation>Taktu út Snap-pakkann með:</translation>
-    </message>
-    <message>
-      <source>Install strawberry through PPA:</source>
-      <translation>Settu Strawberry upp úr PPA:</translation>
+      <translation>Endurheimta sjálfgefið</translation>
     </message>
   </context>
   <context>
@@ -6555,11 +6960,11 @@ Ertu viss um að þú viljir halda áfram?</translation>
     <name>SpotifyMetadataRequest</name>
     <message>
       <source>Not authenticated</source>
-      <translation type="unfinished">Not authenticated</translation>
+      <translation>Ekki auðkennt</translation>
     </message>
     <message>
       <source>No track ID</source>
-      <translation type="unfinished">No track ID</translation>
+      <translation>Ekkert auðkenni spors</translation>
     </message>
     <message>
       <source>No pending song for track ID</source>
@@ -6624,6 +7029,10 @@ Ertu viss um að þú viljir halda áfram?</translation>
   <context>
     <name>SpotifyService</name>
     <message>
+      <source>Missing Spotify client ID and/or client secret</source>
+      <translation type="unfinished">Missing Spotify client ID and/or client secret</translation>
+    </message>
+    <message>
       <source>Not authenticated with Spotify.</source>
       <translation>Ekki auðkennt á Spotify.</translation>
     </message>
@@ -6637,10 +7046,6 @@ Ertu viss um að þú viljir halda áfram?</translation>
     <message>
       <source>Enable</source>
       <translation>Virkja</translation>
-    </message>
-    <message>
-      <source>Basic authentication</source>
-      <translation>Einföld auðkenning</translation>
     </message>
     <message>
       <source>Authenticate</source>
@@ -6690,6 +7095,26 @@ Ertu viss um að þú viljir halda áfram?</translation>
       <source>Remove (Remastered), etc from song titles</source>
       <translation type="unfinished">Remove (Remastered), etc from song titles</translation>
     </message>
+    <message>
+      <source>Authentication</source>
+      <translation type="unfinished">Authentication</translation>
+    </message>
+    <message>
+      <source>Use custom API credentials</source>
+      <translation type="unfinished">Use custom API credentials</translation>
+    </message>
+    <message>
+      <source>Client ID</source>
+      <translation type="unfinished">Client ID</translation>
+    </message>
+    <message>
+      <source>Client secret</source>
+      <translation type="unfinished">Client secret</translation>
+    </message>
+    <message>
+      <source>API Credentials</source>
+      <translation type="unfinished">API Credentials</translation>
+    </message>
   </context>
   <context>
     <name>StreamingCollectionView</name>
@@ -6700,26 +7125,6 @@ Ertu viss um að þú viljir halda áfram?</translation>
     <message>
       <source>Click here to retrieve music</source>
       <translation>Smelltu hér til að ná í tónlist</translation>
-    </message>
-    <message>
-      <source>Append to current playlist</source>
-      <translation>Bæta við fyrirliggjandi spilunarlista</translation>
-    </message>
-    <message>
-      <source>Replace current playlist</source>
-      <translation>Skipta út fyrirliggjandi spilunarlista</translation>
-    </message>
-    <message>
-      <source>Open in new playlist</source>
-      <translation>Opna í nýjum spilunarlista</translation>
-    </message>
-    <message>
-      <source>Queue track</source>
-      <translation>Setja lag í biðröð</translation>
-    </message>
-    <message>
-      <source>Queue to play next</source>
-      <translation>Setja í biðröð til að spila næst</translation>
     </message>
     <message>
       <source>Remove from favorites</source>
@@ -6743,6 +7148,40 @@ Ertu viss um að þú viljir halda áfram?</translation>
     <message>
       <source>Refresh catalogue</source>
       <translation>Endurlesa yfirlitsskrá</translation>
+    </message>
+  </context>
+  <context>
+    <name>StreamingFavoritesView</name>
+    <message>
+      <source>Streaming Tabs View</source>
+      <translation>Streymisflipasýn</translation>
+    </message>
+    <message>
+      <source>Artists</source>
+      <translation>Flytjendur</translation>
+    </message>
+    <message>
+      <source>Albums</source>
+      <translation>Hljómplötur</translation>
+    </message>
+    <message>
+      <source>Songs</source>
+      <translation>Lög</translation>
+    </message>
+    <message>
+      <source>Search</source>
+      <translation>Leita</translation>
+    </message>
+    <message>
+      <source>Configure %1...</source>
+      <translation>Stilla %1...</translation>
+    </message>
+  </context>
+  <context>
+    <name>StreamingLibraryView</name>
+    <message>
+      <source>Configure %1...</source>
+      <translation>Grunnstilla %1...</translation>
     </message>
   </context>
   <context>
@@ -6817,40 +7256,6 @@ Ertu viss um að þú viljir halda áfram?</translation>
     <message>
       <source>Group by</source>
       <translation>Hópa eftir</translation>
-    </message>
-  </context>
-  <context>
-    <name>StreamingSongsView</name>
-    <message>
-      <source>Configure %1...</source>
-      <translation>Grunnstilla %1...</translation>
-    </message>
-  </context>
-  <context>
-    <name>StreamingTabsView</name>
-    <message>
-      <source>Streaming Tabs View</source>
-      <translation>Streymisflipasýn</translation>
-    </message>
-    <message>
-      <source>Artists</source>
-      <translation>Flytjendur</translation>
-    </message>
-    <message>
-      <source>Albums</source>
-      <translation>Hljómplötur</translation>
-    </message>
-    <message>
-      <source>Songs</source>
-      <translation>Lög</translation>
-    </message>
-    <message>
-      <source>Search</source>
-      <translation>Leita</translation>
-    </message>
-    <message>
-      <source>Configure %1...</source>
-      <translation>Stilla %1...</translation>
     </message>
   </context>
   <context>
@@ -7011,6 +7416,14 @@ Ertu viss um að þú viljir halda áfram?</translation>
   <context>
     <name>TagFetcher</name>
     <message>
+      <source>Stage: %1</source>
+      <translation>Stig: %1</translation>
+    </message>
+    <message>
+      <source>Reason: %1</source>
+      <translation>Ástæða: %1</translation>
+    </message>
+    <message>
       <source>Identifying song</source>
       <translation>Greini lag</translation>
     </message>
@@ -7019,8 +7432,36 @@ Ertu viss um að þú viljir halda áfram?</translation>
       <translation>Tek fingrafar af lagi</translation>
     </message>
     <message>
+      <source>Generated fingerprint is empty or invalid</source>
+      <translation type="unfinished">Generated fingerprint is empty or invalid</translation>
+    </message>
+    <message>
+      <source>Fingerprinting</source>
+      <translation type="unfinished">Fingerprinting</translation>
+    </message>
+    <message>
+      <source>Fingerprint length: %1</source>
+      <translation type="unfinished">Fingerprint length: %1</translation>
+    </message>
+    <message>
+      <source>Minimum required length: %1</source>
+      <translation type="unfinished">Minimum required length: %1</translation>
+    </message>
+    <message>
       <source>Downloading metadata</source>
       <translation>Sæki lýsigögn</translation>
+    </message>
+    <message>
+      <source>No MusicBrainz metadata was found for this track</source>
+      <translation type="unfinished">No MusicBrainz metadata was found for this track</translation>
+    </message>
+    <message>
+      <source>MusicBrainz metadata</source>
+      <translation>MusicBrainz lýsigögn</translation>
+    </message>
+    <message>
+      <source>Candidate metadata rows: 0</source>
+      <translation type="unfinished">Candidate metadata rows: 0</translation>
     </message>
   </context>
   <context>
@@ -7086,14 +7527,6 @@ Ertu viss um að þú viljir halda áfram?</translation>
     <message>
       <source>Enable</source>
       <translation>Virkja</translation>
-    </message>
-    <message>
-      <source>Tidal support is not official and requires a API token from a registered application to work. We can&apos;t help you getting these.</source>
-      <translation>Stuðningur við Tidal er ekki opinber og krefst API-auðkennis forrits frá skráðu forriti til að virka. Við erum ekki í aðstöðu til að hjálpa þér með þetta.</translation>
-    </message>
-    <message>
-      <source>Authentication</source>
-      <translation>Auðkenning</translation>
     </message>
     <message>
       <source>Client ID</source>
@@ -7167,6 +7600,14 @@ Ertu viss um að þú viljir halda áfram?</translation>
       <source>Remove (Remastered), etc from song titles</source>
       <translation type="unfinished">Remove (Remastered), etc from song titles</translation>
     </message>
+    <message>
+      <source>Use custom client ID</source>
+      <translation type="unfinished">Use custom client ID</translation>
+    </message>
+    <message>
+      <source>API Credentials</source>
+      <translation type="unfinished">API Credentials</translation>
+    </message>
   </context>
   <context>
     <name>TidalStreamURLRequest</name>
@@ -7179,12 +7620,12 @@ Ertu viss um að þú viljir halda áfram?</translation>
       <translation>Hætt við.</translation>
     </message>
     <message>
-      <source>Received URL with %1 encrypted stream from Tidal. Strawberry does not currently support encrypted streams.</source>
-      <translation>Tók við URL-slóð með %1 dulrituðu streymi frá Tidal. Strawberry styður ekki við dulrituð streymi.</translation>
+      <source>Received a %1 encrypted stream from Tidal, which Strawberry does not support. Whether Tidal delivers encrypted streams depends on the client ID in use. Try changing the Client ID in the Tidal settings</source>
+      <translation type="unfinished">Received a %1 encrypted stream from Tidal, which Strawberry does not support. Whether Tidal delivers encrypted streams depends on the client ID in use. Try changing the Client ID in the Tidal settings</translation>
     </message>
     <message>
-      <source>Received URL with encrypted stream from Tidal. Strawberry does not currently support encrypted streams.</source>
-      <translation>Tók við URL-slóð með dulrituðu streymi frá Tidal. Strawberry styður ekki við dulrituð streymi.</translation>
+      <source>Received an encrypted stream from Tidal, which Strawberry does not support. Whether Tidal delivers encrypted streams depends on the client ID in use. Try changing the Client ID in the Tidal settings</source>
+      <translation type="unfinished">Received an encrypted stream from Tidal, which Strawberry does not support. Whether Tidal delivers encrypted streams depends on the client ID in use. Try changing the Client ID in the Tidal settings</translation>
     </message>
   </context>
   <context>
@@ -7192,10 +7633,6 @@ Ertu viss um að þú viljir halda áfram?</translation>
     <message>
       <source>Tag fetcher</source>
       <translation>Merkjasækir</translation>
-    </message>
-    <message>
-      <source>Sorry</source>
-      <translation>Því miður</translation>
     </message>
     <message>
       <source>Strawberry was unable to find results for this file</source>
@@ -7234,6 +7671,10 @@ Ertu viss um að þú viljir halda áfram?</translation>
       <translation>Næst</translation>
     </message>
     <message>
+      <source>Error</source>
+      <translation>Villa</translation>
+    </message>
+    <message>
       <source>Original tags</source>
       <translation>Upprunaleg merki</translation>
     </message>
@@ -7247,7 +7688,11 @@ Ertu viss um að þú viljir halda áfram?</translation>
     </message>
     <message>
       <source>Album artist</source>
-      <translation type="unfinished">Album artist</translation>
+      <translation>Flytjandi hljómplötu</translation>
+    </message>
+    <message>
+      <source>No results</source>
+      <translation>Engar niðurstöður</translation>
     </message>
   </context>
   <context>
@@ -7263,6 +7708,22 @@ Ertu viss um að þú viljir halda áfram?</translation>
     <message>
       <source>Click to toggle between remaining time and total time</source>
       <translation>Smelltu til að víxla á milli heildartíma og tíma sem er eftir</translation>
+    </message>
+    <message>
+      <source>Normal</source>
+      <translation>Venjulegt</translation>
+    </message>
+    <message>
+      <source>Moodbar</source>
+      <translation>Skapbrigðastika</translation>
+    </message>
+    <message>
+      <source>Moodbar style</source>
+      <translation>Stíll skapbrigðastiku</translation>
+    </message>
+    <message>
+      <source>Waveform</source>
+      <translation type="unfinished">Waveform</translation>
     </message>
   </context>
   <context>
@@ -7785,6 +8246,39 @@ Ertu viss um að þú viljir halda áfram?</translation>
     <message>
       <source>Password</source>
       <translation>Lykilorð</translation>
+    </message>
+  </context>
+  <context>
+    <name>VolumeSlider</name>
+    <message>
+      <source>Muted</source>
+      <translation type="unfinished">Muted</translation>
+    </message>
+  </context>
+  <context>
+    <name>WaveformSettingsPage</name>
+    <message>
+      <source>Waveform</source>
+      <translation type="unfinished">Waveform</translation>
+    </message>
+    <message>
+      <source>Color</source>
+      <translation>Litur</translation>
+    </message>
+    <message>
+      <source>Select waveform color</source>
+      <translation type="unfinished">Select waveform color</translation>
+    </message>
+    <message>
+      <source>Save the .waveform files directly in the songs folders</source>
+      <translation type="unfinished">Save the .waveform files directly in the songs folders</translation>
+    </message>
+  </context>
+  <context>
+    <name>XSPFParser</name>
+    <message>
+      <source>Failed to write XSPF playlist</source>
+      <translation type="unfinished">Failed to write XSPF playlist</translation>
     </message>
   </context>
 </TS>

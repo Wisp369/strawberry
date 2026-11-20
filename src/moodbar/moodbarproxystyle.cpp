@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2012, David Sansome <me@davidsansome.com>
- * Copyright 2019-2024, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -34,11 +34,7 @@
 #include <QStyleOptionSlider>
 #include <QTimeLine>
 #include <QStyle>
-#include <QMenu>
-#include <QAction>
-#include <QActionGroup>
 #include <QEvent>
-#include <QContextMenuEvent>
 
 #include "core/settings.h"
 
@@ -61,10 +57,7 @@ MoodbarProxyStyle::MoodbarProxyStyle(QSlider *slider, QObject *parent)
       state_(State::MoodbarOff),
       fade_timeline_(new QTimeLine(1000, this)),
       moodbar_colors_dirty_(true),
-      moodbar_pixmap_dirty_(true),
-      context_menu_(nullptr),
-      show_moodbar_action_(nullptr),
-      style_action_group_(nullptr) {
+      moodbar_pixmap_dirty_(true) {
 
   Q_UNUSED(parent)
 
@@ -79,14 +72,13 @@ MoodbarProxyStyle::MoodbarProxyStyle(QSlider *slider, QObject *parent)
 
 void MoodbarProxyStyle::ReloadSettings() {
 
+  // Whether the moodbar is shown on the seekbar is controlled by TrackSlider via
+  // SetShowMoodbar (driven by the persisted SeekbarSettings::Mode), not read here.
   Settings s;
   s.beginGroup(MoodbarSettings::kSettingsGroup);
-  show_ = s.value(MoodbarSettings::kEnabled, false).toBool() && s.value(MoodbarSettings::kShow, false).toBool();
-
-  NextState();
 
   // Get the style, and redraw if there's a change.
-  const MoodbarSettings::Style new_style = static_cast<MoodbarSettings::Style>(s.value(MoodbarSettings::kStyle, static_cast<int>(MoodbarSettings::Style::Normal)).toInt());
+  const MoodbarSettings::Style new_style = static_cast<MoodbarSettings::Style>(s.value(MoodbarSettings::kStyle, static_cast<int>(MoodbarSettings::kDefaultStyle)).toInt());
 
   s.endGroup();
 
@@ -102,23 +94,30 @@ void MoodbarProxyStyle::SetMoodbarData(const QByteArray &data) {
 
   data_ = data;
   moodbar_colors_dirty_ = true;  // Redraw next time
+
+  // The fade target is the moodbar of the previous data, when the data changes while fading, like on a quick track change, the fade would continue with the previous moodbar, and then jump to the new one.
+  fade_target_ = QPixmap();
+
   NextState();
 
 }
 
 void MoodbarProxyStyle::SetShowMoodbar(const bool show) {
 
-  if (show != show_) {
+  if (show == show_) return;
 
-    show_ = show;
+  show_ = show;
 
-    Settings s;
-    s.beginGroup(MoodbarSettings::kSettingsGroup);
-    s.setValue(MoodbarSettings::kShow, show);
-    s.endGroup();
-
-    ReloadSettings();
+  // The slider shows the normal slider, or the waveform which sets the size when it's shown after this.
+  if (!show_) {
+    slider_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    slider_->updateGeometry();
   }
+
+  NextState();
+
+  // Notify the controller so it starts or stops generating the current song's moodbar for the seekbar.
+  Q_EMIT MoodbarShow(show);
 
 }
 
@@ -128,11 +127,10 @@ void MoodbarProxyStyle::NextState() {
 
   // While the regular slider should stay at the standard size (Fixed),
   // moodbars should use all available space (MinimumExpanding).
-  slider_->setSizePolicy(QSizePolicy::Expanding, visible ? QSizePolicy::MinimumExpanding : QSizePolicy::Fixed);
-  slider_->updateGeometry();
-
-  if (show_moodbar_action_) {
-    show_moodbar_action_->setChecked(show_);
+  // The waveform is on the same slider, so only set the size when the moodbar is the seekbar mode, otherwise new moodbar data would shrink the waveform.
+  if (show_) {
+    slider_->setSizePolicy(QSizePolicy::Expanding, visible ? QSizePolicy::MinimumExpanding : QSizePolicy::Fixed);
+    slider_->updateGeometry();
   }
 
   if ((visible && (state_ == State::MoodbarOn || state_ == State::FadingToOn)) || (!visible && (state_ == State::MoodbarOff || state_ == State::FadingToOff))) {
@@ -177,9 +175,16 @@ bool MoodbarProxyStyle::eventFilter(QObject *object, QEvent *event) {
         moodbar_pixmap_dirty_ = true;
         break;
 
-      case QEvent::ContextMenu:
-        ShowContextMenu(static_cast<QContextMenuEvent*>(event)->globalPos());
-        return true;
+      case QEvent::PaletteChange:
+        // The system palette style and the border use the palette colors.
+        moodbar_colors_dirty_ = true;
+        // The pixmaps of a fade are drawn again with the new palette, the normal slider always, the moodbar when there's moodbar data to draw it.
+        // Without moodbar data, the moodbar fading out is kept, it can't be drawn again.
+        fade_source_ = QPixmap();
+        if (!data_.isEmpty()) {
+          fade_target_ = QPixmap();
+        }
+        break;
 
       default:
         break;
@@ -232,7 +237,8 @@ void MoodbarProxyStyle::Render(const ComplexControl control, const QStyleOptionS
       }
 
       if (fade_target_.isNull()) {
-        if (state_ == State::FadingToOn) {
+        // The moodbar fading out is drawn again too when there's data for it, like after a palette change.
+        if (!data_.isEmpty()) {
           EnsureMoodbarRendered(option);
         }
         fade_target_ = moodbar_pixmap_;
@@ -296,6 +302,8 @@ QRect MoodbarProxyStyle::subControlRect(ComplexControl cc, const QStyleOptionCom
 
         case SC_SliderHandle:{
           const QStyleOptionSlider *slider_opt = qstyleoption_cast<const QStyleOptionSlider*>(opt);
+          if (!slider_opt) break;
+
           int x_offset = 0;
 
           // slider_opt->{maximum,minimum} can have the value 0 (their default values), so this check avoids a division by 0.
@@ -372,52 +380,16 @@ QPixmap MoodbarProxyStyle::MoodbarPixmap(const ColorVector &colors, const QSize 
 
 }
 
-void MoodbarProxyStyle::ShowContextMenu(const QPoint pos) {
-
-  if (!context_menu_) {
-    context_menu_ = new QMenu(slider_);
-    show_moodbar_action_ = context_menu_->addAction(tr("Show moodbar"), this, &MoodbarProxyStyle::SetShowMoodbar);
-
-    show_moodbar_action_->setCheckable(true);
-    show_moodbar_action_->setChecked(show_);
-
-    QMenu *styles_menu = context_menu_->addMenu(tr("Moodbar style"));
-    style_action_group_ = new QActionGroup(styles_menu);
-
-    for (int i = 0; i < static_cast<int>(MoodbarSettings::Style::StyleCount); ++i) {
-      const MoodbarSettings::Style style = static_cast<MoodbarSettings::Style>(i);
-
-      QAction *action = style_action_group_->addAction(MoodbarRenderer::StyleName(style));
-      action->setCheckable(true);
-      action->setData(i);
-    }
-
-    styles_menu->addActions(style_action_group_->actions());
-
-    QObject::connect(styles_menu, &QMenu::triggered, this, &MoodbarProxyStyle::SetStyle);
-  }
-
-  // Update the currently selected style
-  const QList<QAction*> actions = style_action_group_->actions();
-  for (QAction *action : actions) {
-    if (static_cast<MoodbarSettings::Style>(action->data().toInt()) == moodbar_style_) {
-      action->setChecked(true);
-      break;
-    }
-  }
-
-  context_menu_->popup(pos);
-
-}
-
-void MoodbarProxyStyle::SetStyle(QAction *action) {
+void MoodbarProxyStyle::SetStyle(const MoodbarSettings::Style style) {
 
   Settings s;
   s.beginGroup(MoodbarSettings::kSettingsGroup);
-  s.setValue(MoodbarSettings::kStyle, action->data().toInt());
+  s.setValue(MoodbarSettings::kStyle, static_cast<int>(style));
   s.endGroup();
 
-  ReloadSettings();
+  moodbar_style_ = style;
+  moodbar_colors_dirty_ = true;
+  slider_->update();
 
   Q_EMIT StyleChanged();
 

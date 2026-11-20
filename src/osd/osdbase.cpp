@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -56,6 +56,7 @@ OSDBase::OSDBase(const SharedPtr<SystemTrayIcon> tray_icon, QObject *parent)
       show_on_play_mode_change_(true),
       show_on_pause_(true),
       show_on_resume_(false),
+      show_on_stream_title_change_(true),
       use_custom_text_(false),
       force_show_next_(false),
       ignore_next_stopped_(false),
@@ -69,16 +70,17 @@ void OSDBase::ReloadSettings() {
 
   Settings s;
   s.beginGroup(OSDSettings::kSettingsGroup);
-  type_ = static_cast<OSDSettings::Type>(s.value(OSDSettings::kType, static_cast<int>(OSDSettings::Type::Native)).toInt());
-  timeout_msec_ = s.value(OSDSettings::kTimeout, 5000).toInt();
-  show_on_volume_change_ = s.value("ShowOnVolumeChange", false).toBool();
-  show_art_ = s.value("ShowArt", true).toBool();
-  show_on_play_mode_change_ = s.value("ShowOnPlayModeChange", true).toBool();
-  show_on_pause_ = s.value("ShowOnPausePlayback", true).toBool();
-  show_on_resume_ = s.value("ShowOnResumePlayback", false).toBool();
-  use_custom_text_ = s.value(("CustomTextEnabled"), false).toBool();
-  custom_text1_ = s.value("CustomText1").toString();
-  custom_text2_ = s.value("CustomText2").toString();
+  type_ = static_cast<OSDSettings::Type>(s.value(OSDSettings::kType, static_cast<int>(OSDSettings::kDefaultType)).toInt());
+  timeout_msec_ = s.value(OSDSettings::kTimeout, OSDSettings::kDefaultTimeout).toInt();
+  show_on_volume_change_ = s.value(OSDSettings::kShowOnVolumeChange, OSDSettings::kDefaultShowOnVolumeChange).toBool();
+  show_art_ = s.value(OSDSettings::kShowArt, OSDSettings::kDefaultShowArt).toBool();
+  show_on_play_mode_change_ = s.value(OSDSettings::kShowOnPlayModeChange, OSDSettings::kDefaultShowOnPlayModeChange).toBool();
+  show_on_pause_ = s.value(OSDSettings::kShowOnPausePlayback, OSDSettings::kDefaultShowOnPausePlayback).toBool();
+  show_on_resume_ = s.value(OSDSettings::kShowOnResumePlayback, OSDSettings::kDefaultShowOnResumePlayback).toBool();
+  show_on_stream_title_change_ = s.value(OSDSettings::kShowOnStreamTitleChange, OSDSettings::kDefaultShowOnStreamTitleChange).toBool();
+  use_custom_text_ = s.value(OSDSettings::kCustomTextEnabled, OSDSettings::kDefaultCustomTextEnabled).toBool();
+  custom_text1_ = s.value(OSDSettings::kCustomText1).toString();
+  custom_text2_ = s.value(OSDSettings::kCustomText2).toString();
   s.endGroup();
 
   if (!IsTypeSupported(type_)) {
@@ -142,11 +144,19 @@ void OSDBase::AlbumCoverLoaded(const Song &song, const QUrl &cover_url, const QI
 
   if (song != song_playing_) return;
 
+  // Radio streams can update the title every few seconds while the same stream keeps playing.
+  const bool radio_stream_metadata_change = song.is_radio() && last_song_.is_radio() && last_song_.is_valid() && song.url() == last_song_.url();
+
   last_song_ = song;
   last_image_ = image;
   last_image_uri_ = cover_url;
 
-  ShowPlaying(song, cover_url, image);
+  if (radio_stream_metadata_change && !show_on_stream_title_change_) {
+    if (tray_icon_) tray_icon_->SetNowPlaying(song, cover_url);
+  }
+  else {
+    ShowPlaying(song, cover_url, image);
+  }
 
 }
 
@@ -176,12 +186,12 @@ void OSDBase::ShowPlaying(const Song &song, const QUrl &cover_url, const QImage 
     if (song.track() > 0) {
       message_parts << tr("track %1").arg(song.track());
     }
-    if (type_ == OSDSettings::Type::Pretty) {
+    if (ShownType() == OSDSettings::Type::Pretty) {
       summary = summary.toHtmlEscaped();
       html_escaped = true;
     }
 #if defined(HAVE_DBUS) && !defined(Q_OS_MACOS)
-    else if (type_ == OSDSettings::Type::Native) {
+    else if (ShownType() == OSDSettings::Type::Native) {
       html_escaped = true;
     }
 #endif
@@ -222,7 +232,7 @@ void OSDBase::Paused() {
         summary.prepend(" - "_L1);
         summary.prepend(last_song_.artist());
       }
-      if (type_ == OSDSettings::Type::Pretty) {
+      if (ShownType() == OSDSettings::Type::Pretty) {
         summary = summary.toHtmlEscaped();
       }
     }
@@ -267,7 +277,7 @@ void OSDBase::Stopped() {
       summary.prepend(" - "_L1);
       summary.prepend(last_song_.artist());
     }
-    if (type_ == OSDSettings::Type::Pretty) {
+    if (ShownType() == OSDSettings::Type::Pretty) {
       summary = summary.toHtmlEscaped();
     }
   }
@@ -303,11 +313,29 @@ void OSDBase::VolumeChanged(const uint value) {
   if (!show_on_volume_change_) return;
 
   QString message = tr("Volume %1%").arg(value);
-  if (type_ == OSDSettings::Type::Pretty) {
+  if (ShownType() == OSDSettings::Type::Pretty) {
     message = message.toHtmlEscaped();
   }
 #if defined(HAVE_DBUS) && !defined(Q_OS_MACOS)
-  else if (type_ == OSDSettings::Type::Native) {
+  else if (ShownType() == OSDSettings::Type::Native) {
+    message = message.toHtmlEscaped();
+  }
+#endif
+
+  ShowMessage(QCoreApplication::applicationName(), message);
+
+}
+
+void OSDBase::MuteChanged(const bool mute) {
+
+  if (!show_on_volume_change_) return;
+
+  QString message = mute ? tr("Muted") : tr("Unmuted");
+  if (ShownType() == OSDSettings::Type::Pretty) {
+    message = message.toHtmlEscaped();
+  }
+#if defined(HAVE_DBUS) && !defined(Q_OS_MACOS)
+  else if (ShownType() == OSDSettings::Type::Native) {
     message = message.toHtmlEscaped();
   }
 #endif
@@ -384,7 +412,7 @@ void OSDBase::RepeatModeChanged(const PlaylistSequence::RepeatMode mode) {
       case PlaylistSequence::RepeatMode::Album:    current_mode = tr("Repeat album"); break;
       case PlaylistSequence::RepeatMode::Playlist: current_mode = tr("Repeat playlist"); break;
       case PlaylistSequence::RepeatMode::OneByOne: current_mode = tr("Stop after every track"); break;
-      case PlaylistSequence::RepeatMode::Intro:    current_mode = tr("Intro tracks"); break;
+      case PlaylistSequence::RepeatMode::Scan: current_mode = tr("Scan tracks"); break;
     }
     ShowMessage(QCoreApplication::applicationName(), current_mode);
   }
@@ -401,7 +429,7 @@ QString OSDBase::ReplaceMessage(const MessageType type, const QString &message, 
   QString newline = ""_L1;
 
   // We need different strings depending on notification type
-  switch (type_) {
+  switch (ShownType()) {
     case OSDSettings::Type::Native:
 #if defined(Q_OS_MACOS)
       html_escaped = false;
@@ -456,6 +484,17 @@ void OSDBase::ShowPreview(const OSDSettings::Type type, const QString &line1, co
 
 }
 
+OSDSettings::Type OSDBase::ShownType() const {
+
+  // The pretty OSD is shown in toggle mode, and when notifications are disabled and the notification is forced, see ShowMessage().
+  if (pretty_popup_->toggle_mode() || type_ == OSDSettings::Type::Disabled) {
+    return OSDSettings::Type::Pretty;
+  }
+
+  return type_;
+
+}
+
 void OSDBase::SetPrettyOSDToggleMode(const bool toggle) {
   pretty_popup_->set_toggle_mode(toggle);
 }
@@ -475,7 +514,14 @@ bool OSDBase::SupportsTrayPopups() const {
 }
 
 bool OSDBase::SupportsOSDPretty() {
-  return QGuiApplication::platformName() != "wayland"_L1;
+
+  // Wayland compositors don't let windows position themselves, there the OSD is shown as a layer shell surface, which not all compositors support.
+  if (QGuiApplication::platformName().startsWith("wayland"_L1)) {
+    return OSDPretty::IsLayerShellAvailable();
+  }
+
+  return true;
+
 }
 
 void OSDBase::ShowMessageNative(const QString &summary, const QString &message, const QString &icon, const QImage &image) {

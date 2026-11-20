@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -66,6 +66,7 @@ class OSDBase : public QObject {
   void StopAfterToggle(const bool stop);
   void PlaylistFinished();
   void VolumeChanged(const uint value);
+  void MuteChanged(const bool mute);
   void RepeatModeChanged(const PlaylistSequence::RepeatMode mode);
   void ShuffleModeChanged(const PlaylistSequence::ShuffleMode mode);
 
@@ -83,6 +84,8 @@ class OSDBase : public QObject {
   void ShowPlaying(const Song &song, const QUrl &cover_url, const QImage &image, const bool preview = false);
   void ShowMessage(const QString &summary, const QString &message = QString(), const QString &icon = QStringLiteral("strawberry"), const QImage &image = QImage());
   QString ReplaceMessage(const MessageType type, const QString &message, const Song &song);
+  // Returns the type of notification the next message is shown with, which is used to escape the message for it.
+  OSDSettings::Type ShownType() const;
   virtual void ShowMessageNative(const QString &summary, const QString &message, const QString &icon = QString(), const QImage &image = QImage());
 
  private:
@@ -96,6 +99,7 @@ class OSDBase : public QObject {
   bool show_on_play_mode_change_;
   bool show_on_pause_;
   bool show_on_resume_;
+  bool show_on_stream_title_change_;
   bool use_custom_text_;
   QString custom_text1_;
   QString custom_text2_;

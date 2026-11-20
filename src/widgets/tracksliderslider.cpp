@@ -2,6 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -21,6 +22,7 @@
 #include <QWidget>
 #include <QSlider>
 #include <QPoint>
+#include <QCursor>
 #include <QRect>
 #include <QStyle>
 #include <QStyleOption>
@@ -32,24 +34,35 @@
 
 #include "utilities/timeutils.h"
 #include "constants/timeconstants.h"
-#ifndef Q_OS_MACOS
-#  include "tracksliderpopup.h"
-#endif
+#include "tracksliderpopup.h"
 #include "tracksliderslider.h"
 
 TrackSliderSlider::TrackSliderSlider(QWidget *parent)
     : QSlider(parent),
-#ifndef Q_OS_MACOS
       popup_(new TrackSliderPopup(window())),
-#endif
       mouse_hover_seconds_(0),
       wheel_accumulator_(0) {
 
   setMouseTracking(true);
-#ifndef Q_OS_MACOS
+
   popup_->hide();
   QObject::connect(this, &TrackSliderSlider::valueChanged, this, &TrackSliderSlider::UpdateDeltaTime);
-#endif
+  QObject::connect(this, &TrackSliderSlider::rangeChanged, this, &TrackSliderSlider::RangeChanged);
+
+}
+
+void TrackSliderSlider::changeEvent(QEvent *e) {
+
+  // When the slider is disabled mid-drag (stopping playback while seeking disables it via TrackSlider::SetStopped()), the mouse release is never delivered to it.
+  // QAbstractSlider::changeEvent() clears the sliderDown state on disable, but not QSliderPrivate::pressedControl, which is what QSlider::mouseMoveEvent() drags by, so merely hovering would resume dragging once the slider is re-enabled.
+  // Synthesize the release so the pressed state is fully cleared. This must happen before handing the event to QSlider, while sliderDown still reflects the drag.
+  if (e->type() == QEvent::EnabledChange && !isEnabled() && isSliderDown()) {
+    const QPoint global_pos = QCursor::pos();
+    QMouseEvent mouse_event(QEvent::MouseButtonRelease, mapFromGlobal(global_pos), global_pos, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QSlider::mouseReleaseEvent(&mouse_event);
+  }
+
+  QSlider::changeEvent(e);
 
 }
 
@@ -95,7 +108,21 @@ void TrackSliderSlider::mouseReleaseEvent(QMouseEvent *e) {
 
 void TrackSliderSlider::mouseMoveEvent(QMouseEvent *e) {
 
+  // Backstop against a stale pressed state from any path where the mouse release was lost (e.g. the slider was disabled or grabbed away mid-drag):
+  // if no button is held, feed QSlider a release before the move, so a leftover pressedControl cannot turn hovering into dragging.
+  // This is a no-op (early return in QSlider::mouseReleaseEvent()) when the state is clean.
+  if (e->buttons() == Qt::NoButton) {
+    QMouseEvent mouse_event(QEvent::MouseButtonRelease, e->position(), e->globalPosition(), Qt::LeftButton, Qt::NoButton, e->modifiers());
+    QSlider::mouseReleaseEvent(&mouse_event);
+  }
+
   QSlider::mouseMoveEvent(e);
+
+  // Streams have no length, the popup would show 0:00, and the time elapsed as a negative time from there, the song can also change to a stream while hovering.
+  if (maximum() <= minimum()) {
+    if (popup_->isVisible()) popup_->hide();
+    return;
+  }
 
   // Borrowed from QSliderPrivate::pixelPosToRangeValue
   QStyleOptionSlider opt;
@@ -109,11 +136,15 @@ void TrackSliderSlider::mouseMoveEvent(QMouseEvent *e) {
 
   mouse_hover_seconds_ = QStyle::sliderValueFromPosition(minimum() / static_cast<int>(kMsecPerSec), maximum() / static_cast<int>(kMsecPerSec), e->pos().x() - slider_length / 2 - slider_min + 1, slider_max - slider_min);
 
-#ifndef Q_OS_MACOS
   popup_->SetText(Utilities::PrettyTime(mouse_hover_seconds_));
+
+  // The popup is otherwise only shown when the mouse enters, it's hidden while there's no length, and the song can change from a stream while hovering.
+  if (!popup_->isVisible() && isEnabled() && rect().contains(e->position().toPoint())) {
+    popup_->show();
+  }
+
   UpdateDeltaTime();
   popup_->SetPopupPosition(mapTo(window(), QPoint(e->pos().x(), rect().center().y())));
-#endif
 
 }
 
@@ -136,22 +167,30 @@ void TrackSliderSlider::wheelEvent(QWheelEvent *e) {
 void TrackSliderSlider::enterEvent(QEnterEvent *e) {
 
   QSlider::enterEvent(e);
-#ifndef Q_OS_MACOS
-  if (isEnabled()) {
+
+  // Streams have no length, so there's no time to show.
+  if (isEnabled() && maximum() > minimum()) {
     popup_->show();
   }
-#endif
 
 }
 
 void TrackSliderSlider::leaveEvent(QEvent *e) {
 
   QSlider::leaveEvent(e);
-#ifndef Q_OS_MACOS
+
   if (popup_->isVisible()) {
     popup_->hide();
   }
-#endif
+
+}
+
+void TrackSliderSlider::RangeChanged(const int range_minimum, const int range_maximum) {
+
+  // The song can change to a stream while the mouse is still over the slider, the popup would keep showing the time from the previous song.
+  if (range_maximum <= range_minimum && popup_->isVisible()) {
+    popup_->hide();
+  }
 
 }
 
@@ -173,11 +212,9 @@ void TrackSliderSlider::keyPressEvent(QKeyEvent *event) {
 
 void TrackSliderSlider::UpdateDeltaTime() {
 
-#ifndef Q_OS_MACOS
   if (popup_->isVisible()) {
     int delta_seconds = mouse_hover_seconds_ - (value() / static_cast<int>(kMsecPerSec));
     popup_->SetSmallText(Utilities::PrettyTimeDelta(delta_seconds));
   }
-#endif
 
 }

@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2019-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -34,32 +34,35 @@
 
 using namespace Qt::Literals::StringLiterals;
 
-QStringList ImageUtils::kSupportedImageMimeTypes;
-QStringList ImageUtils::kSupportedImageFormats;
+const QStringList &ImageUtils::SupportedImageMimeTypes() {
 
-QStringList ImageUtils::SupportedImageMimeTypes() {
-
-  if (kSupportedImageMimeTypes.isEmpty()) {
-    const QList<QByteArray> supported_mimetypes = QImageReader::supportedMimeTypes();
-    for (const QByteArray &mimetype : supported_mimetypes) {
-      kSupportedImageMimeTypes << QString::fromUtf8(mimetype);
+  static const QStringList supported_image_mimetypes = []() {
+    const QList<QByteArray> imagereader_supported_mime_types = QImageReader::supportedMimeTypes();
+    QStringList result;
+    result.reserve(imagereader_supported_mime_types.count());
+    for (const QByteArray &i : imagereader_supported_mime_types) {
+      result << QString::fromUtf8(i);
     }
-  }
+    return result;
+  }();
 
-  return kSupportedImageMimeTypes;
+  return supported_image_mimetypes;
 
 }
 
-QStringList ImageUtils::SupportedImageFormats() {
+const QStringList &ImageUtils::SupportedImageFormats() {
 
-  if (kSupportedImageFormats.isEmpty()) {
-    const QList<QByteArray> image_formats = QImageReader::supportedImageFormats();
-    for (const QByteArray &filetype : image_formats) {
-      kSupportedImageFormats << QString::fromUtf8(filetype);
+  static const QStringList supported_image_formats = []() {
+    const QList<QByteArray> imagereader_supported_image_formats = QImageReader::supportedImageFormats();
+    QStringList result;
+    result.reserve(imagereader_supported_image_formats.count());
+    for (const QByteArray &i : imagereader_supported_image_formats) {
+      result << QString::fromUtf8(i);
     }
-  }
+    return result;
+  }();
 
-  return kSupportedImageFormats;
+  return supported_image_formats;
 
 }
 
@@ -100,9 +103,7 @@ QByteArray ImageUtils::FileToJpegData(const QString &filename) {
 
 QImage ImageUtils::ScaleImage(const QImage &image, const QSize desired_size, const qreal device_pixel_ratio, const bool pad) {
 
-  if (image.isNull() || (image.width() == desired_size.width() && image.height() == desired_size.height())) {
-    return image;
-  }
+  if (image.isNull()) return image;
 
   QSize scale_size(static_cast<int>(desired_size.width() * device_pixel_ratio), static_cast<int>(desired_size.height() * device_pixel_ratio));
 
@@ -112,7 +113,7 @@ QImage ImageUtils::ScaleImage(const QImage &image, const QSize desired_size, con
   // Pad the image
   if (pad && image_scaled.width() != image_scaled.height()) {
     QImage image_padded(scale_size, QImage::Format_ARGB32);
-    image_padded.fill(0);
+    image_padded.fill(Qt::transparent);
 
     QPainter p(&image_padded);
     p.drawImage((image_padded.width() - image_scaled.width()) / 2, (image_padded.height() - image_scaled.height()) / 2, image_scaled);

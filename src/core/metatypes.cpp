@@ -49,6 +49,7 @@
 #include "engine/gstenginepipeline.h"
 #include "collection/collectiondirectory.h"
 #include "playlist/playlistitem.h"
+#include "playlist/playlistitemsavedata.h"
 #include "playlist/playlistsequence.h"
 #include "covermanager/albumcoverloaderresult.h"
 #include "covermanager/albumcoverfetcher.h"
@@ -63,7 +64,7 @@
 #  include "mpris2/mpris2.h"
 #endif
 
-#include "streaming/streamingsearchview.h"
+#include "streaming/streamingsearchmodel.h"
 
 #include "smartplaylists/playlistgenerator_fwd.h"
 
@@ -117,6 +118,8 @@ void RegisterMetaTypes() {
   qRegisterMetaType<CollectionModel::Grouping>("CollectionModel::Grouping");
   qRegisterMetaType<PlaylistItemPtr>("PlaylistItemPtr");
   qRegisterMetaType<PlaylistItemPtrList>("PlaylistItemPtrList");
+  qRegisterMetaType<PlaylistItemSaveData>("PlaylistItemSaveData");
+  qRegisterMetaType<PlaylistItemSaveDataList>("PlaylistItemSaveDataList");
   qRegisterMetaType<PlaylistSequence::RepeatMode>("PlaylistSequence::RepeatMode");
   qRegisterMetaType<PlaylistSequence::ShuffleMode>("PlaylistSequence::ShuffleMode");
   qRegisterMetaType<AlbumCoverLoaderResult>("AlbumCoverLoaderResult");
@@ -141,8 +144,8 @@ void RegisterMetaTypes() {
 #  endif
 #endif
 
-  qRegisterMetaType<StreamingSearchView::Result>("StreamingSearchView::Result");
-  qRegisterMetaType<StreamingSearchView::ResultList>("StreamingSearchView::ResultList");
+  qRegisterMetaType<StreamingSearchModel::Result>("StreamingSearchModel::Result");
+  qRegisterMetaType<StreamingSearchModel::ResultList>("StreamingSearchModel::ResultList");
 
   qRegisterMetaType<RadioChannel>("RadioChannel");
   qRegisterMetaType<RadioChannelList>("RadioChannelList");
@@ -161,6 +164,7 @@ void RegisterMetaTypes() {
   qRegisterMetaType<SmartPlaylistSearchTerm::DateType>("SmartPlaylistSearchTerm::DateType");
   qRegisterMetaType<SmartPlaylistsItem::Type>("SmartPlaylistsItem::Type");
 
+  qRegisterMetaType<LyricsSearchResult>("LyricsSearchResult");
   qRegisterMetaType<LyricsSearchResults>("LyricsSearchResults");
 
 }

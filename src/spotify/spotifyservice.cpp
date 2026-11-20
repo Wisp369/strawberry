@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2022-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2022-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -18,6 +18,7 @@
  */
 
 #include "config.h"
+#include "apicredentials.h"
 
 #include <memory>
 
@@ -26,7 +27,9 @@
 #include <QUrl>
 #include <QTimer>
 
+#include "includes/shared_ptr.h"
 #include "constants/spotifysettings.h"
+#include "utilities/cryptutils.h"
 #include "core/logging.h"
 #include "core/song.h"
 #include "core/settings.h"
@@ -34,7 +37,6 @@
 #include "core/database.h"
 #include "core/networkaccessmanager.h"
 #include "core/oauthenticator.h"
-#include "streaming/streamingsearchview.h"
 #include "collection/collectionbackend.h"
 #include "collection/collectionmodel.h"
 #include "spotifyservice.h"
@@ -51,15 +53,37 @@ namespace {
 
 constexpr char kOAuthAuthorizeUrl[] = "https://accounts.spotify.com/authorize";
 constexpr char kOAuthAccessTokenUrl[] = "https://accounts.spotify.com/api/token";
-constexpr char kOAuthRedirectUrl[] = "http://127.0.0.1:63111";
+constexpr char kOAuthRedirectUrl[] = "https://oauth.strawberrymusicplayer.org/";
 constexpr char kOAuthScope[] = "user-follow-read user-follow-modify user-library-read user-library-modify streaming";
-constexpr char kClientIDB64[] = "ZTZjY2Y2OTQ5NzY1NGE3NThjOTAxNWViYzdiMWQzMTc=";
-constexpr char kClientSecretB64[] = "N2ZlMDMxODk1NTBlNDE3ZGI1ZWQ1MzE3ZGZlZmU2MTE=";
 constexpr char kArtistsSongsTable[] = "spotify_artists_songs";
 constexpr char kAlbumsSongsTable[] = "spotify_albums_songs";
 constexpr char kSongsTable[] = "spotify_songs";
 
+QString CompiledClientId() {
+#ifdef SPOTIFY_CLIENT_ID
+  return Utilities::MaybeDecryptApiCredential(QStringLiteral(SPOTIFY_CLIENT_ID));
+#else
+  return QString();
+#endif
+}
+
+QString CompiledClientSecret() {
+#ifdef SPOTIFY_CLIENT_SECRET
+  return Utilities::MaybeDecryptApiCredential(QStringLiteral(SPOTIFY_CLIENT_SECRET));
+#else
+  return QString();
+#endif
+}
+
 }  // namespace
+
+bool SpotifyService::HasCompiledCredentials() {
+#if defined(SPOTIFY_CLIENT_ID) && defined(SPOTIFY_CLIENT_SECRET)
+  return true;
+#else
+  return false;
+#endif
+}
 
 using std::make_shared;
 using namespace std::chrono_literals;
@@ -81,6 +105,7 @@ SpotifyService::SpotifyService(const SharedPtr<TaskManager> task_manager,
       timer_search_delay_(new QTimer(this)),
       favorite_request_(new SpotifyFavoriteRequest(this, network_, this)),
       enabled_(false),
+      api_credentials_initialized_(false),
       artistssearchlimit_(1),
       albumssearchlimit_(1),
       songssearchlimit_(1),
@@ -97,11 +122,11 @@ SpotifyService::SpotifyService(const SharedPtr<TaskManager> task_manager,
   oauth_->set_authorize_url(QUrl(QLatin1String(kOAuthAuthorizeUrl)));
   oauth_->set_redirect_url(QUrl(QLatin1String(kOAuthRedirectUrl)));
   oauth_->set_access_token_url(QUrl(QLatin1String(kOAuthAccessTokenUrl)));
-  oauth_->set_client_id(QString::fromLatin1(QByteArray::fromBase64(kClientIDB64)));
-  oauth_->set_client_secret(QString::fromLatin1(QByteArray::fromBase64(kClientSecretB64)));
   oauth_->set_scope(QLatin1String(kOAuthScope));
   oauth_->set_use_local_redirect_server(true);
-  oauth_->set_random_port(false);
+  oauth_->set_port_type(OAuthenticator::PortType::PassInState);
+  oauth_->set_use_pkce(true);
+
   QObject::connect(oauth_, &OAuthenticator::AuthenticationFinished, this, &SpotifyService::OAuthFinished);
 
   // Backends
@@ -156,6 +181,42 @@ SpotifyService::~SpotifyService() {
 
 }
 
+SharedPtr<CollectionBackend> SpotifyService::artists_collection_backend() {
+  return artists_collection_backend_;
+}
+
+SharedPtr<CollectionBackend> SpotifyService::albums_collection_backend() {
+  return albums_collection_backend_;
+}
+
+SharedPtr<CollectionBackend> SpotifyService::songs_collection_backend() {
+  return songs_collection_backend_;
+}
+
+CollectionModel *SpotifyService::artists_collection_model() {
+  return artists_collection_model_;
+}
+
+CollectionModel *SpotifyService::albums_collection_model() {
+  return albums_collection_model_;
+}
+
+CollectionModel *SpotifyService::songs_collection_model() {
+  return songs_collection_model_;
+}
+
+CollectionFilter *SpotifyService::artists_collection_filter_model() {
+  return artists_collection_model_->filter();
+}
+
+CollectionFilter *SpotifyService::albums_collection_filter_model() {
+  return albums_collection_model_->filter();
+}
+
+CollectionFilter *SpotifyService::songs_collection_filter_model() {
+  return songs_collection_model_->filter();
+}
+
 void SpotifyService::Exit() {
 
   wait_for_exit_ << &*artists_collection_backend_ << &*albums_collection_backend_ << &*songs_collection_backend_;
@@ -197,15 +258,29 @@ void SpotifyService::ReloadSettings() {
   Settings s;
   s.beginGroup(SpotifySettings::kSettingsGroup);
 
-  enabled_ = s.value(SpotifySettings::kEnabled, false).toBool();
+  enabled_ = s.value(SpotifySettings::kEnabled, SpotifySettings::kDefaultEnabled).toBool();
 
-  quint64 search_delay = std::max(s.value(SpotifySettings::kSearchDelay, 1500).toULongLong(), 500ULL);
-  artistssearchlimit_ = s.value(SpotifySettings::kArtistsSearchLimit, 4).toInt();
-  albumssearchlimit_ = s.value(SpotifySettings::kAlbumsSearchLimit, 10).toInt();
-  songssearchlimit_ = s.value(SpotifySettings::kSongsSearchLimit, 10).toInt();
-  fetchalbums_ = s.value(SpotifySettings::kFetchAlbums, false).toBool();
-  download_album_covers_ = s.value(SpotifySettings::kDownloadAlbumCovers, true).toBool();
-  remove_remastered_ = s.value(SpotifySettings::kRemoveRemastered, true).toBool();
+  const bool use_custom_api_credentials = !HasCompiledCredentials() || s.value(SpotifySettings::kUseCustomApiCredentials, false).toBool();
+  const QString client_id = use_custom_api_credentials ? s.value(SpotifySettings::kClientId).toString() : CompiledClientId();
+  const QString client_secret = use_custom_api_credentials ? s.value(SpotifySettings::kClientSecret).toString() : CompiledClientSecret();
+  const bool api_credentials_changed = api_credentials_initialized_ && (client_id != client_id_ || client_secret != client_secret_);
+  client_id_ = client_id;
+  client_secret_ = client_secret;
+  oauth_->set_client_id(client_id_);
+  oauth_->set_client_secret(client_secret_);
+  // A session granted under a since-changed client id must not survive, and an empty client id can never have a valid session of its own - clear unconditionally in that case (including on the very first call from the constructor, before oauth_->LoadSession() below has a chance to read a leftover persisted session back in).
+  if (api_credentials_changed || client_id_.isEmpty() || client_secret_.isEmpty()) {
+    oauth_->ClearSession();
+  }
+  api_credentials_initialized_ = true;
+
+  quint64 search_delay = std::max(s.value(SpotifySettings::kSearchDelay, SpotifySettings::kDefaultSearchDelay).toULongLong(), 500ULL);
+  artistssearchlimit_ = s.value(SpotifySettings::kArtistsSearchLimit, SpotifySettings::kDefaultArtistsSearchLimit).toInt();
+  albumssearchlimit_ = s.value(SpotifySettings::kAlbumsSearchLimit, SpotifySettings::kDefaultAlbumsSearchLimit).toInt();
+  songssearchlimit_ = s.value(SpotifySettings::kSongsSearchLimit, SpotifySettings::kDefaultSongsSearchLimit).toInt();
+  fetchalbums_ = s.value(SpotifySettings::kFetchAlbums, SpotifySettings::kDefaultFetchAlbums).toBool();
+  download_album_covers_ = s.value(SpotifySettings::kDownloadAlbumCovers, SpotifySettings::kDefaultDownloadAlbumCovers).toBool();
+  remove_remastered_ = s.value(SpotifySettings::kRemoveRemastered, SpotifySettings::kDefaultRemoveRemastered).toBool();
 
   s.endGroup();
 
@@ -214,6 +289,14 @@ void SpotifyService::ReloadSettings() {
 }
 
 void SpotifyService::Authenticate() {
+
+  if (client_id_.isEmpty() || client_secret_.isEmpty()) {
+    const QString error = tr("Missing Spotify client ID and/or client secret");
+    qLog(Error) << error;
+    Q_EMIT LoginFailure(error);
+    Q_EMIT LoginFinished(false, error);
+    return;
+  }
 
   oauth_->Authenticate();
 
@@ -225,7 +308,22 @@ void SpotifyService::ClearSession() {
 
 }
 
-void SpotifyService::OAuthFinished(const bool success, const QString &error) {
+void SpotifyService::AccessTokenRejected(const QByteArray &authorization_header) {
+
+  // A request sent with the previous access token can be rejected after it was refreshed, the current access token is fine then.
+  if (authorization_header != oauth_->authorization_header()) return;
+
+  // The access token can expire before it is refreshed, for example while the system is suspended, so refresh it instead of clearing the session, which would lose the refresh token too.
+  // The session is cleared when refreshing fails because the refresh token is no longer valid.
+  if (!oauth_->RefreshAccessToken()) {
+    oauth_->ClearSession();
+  }
+
+}
+
+void SpotifyService::OAuthFinished(const bool success, const QString &error, const bool invalid_grant) {
+
+  Q_UNUSED(invalid_grant);
 
   if (success) {
     Q_EMIT LoginSuccess();
@@ -247,6 +345,7 @@ void SpotifyService::GetArtists() {
     return;
   }
 
+  ResetArtistsRequest();
   artists_request_.reset(new SpotifyRequest(this, network_, SpotifyBaseRequest::Type::FavouriteArtists, this));
   QObject::connect(&*artists_request_, &SpotifyRequest::Results, this, &SpotifyService::ArtistsResultsReceived);
   QObject::connect(&*artists_request_, &SpotifyRequest::UpdateStatus, this, &SpotifyService::ArtistsUpdateStatusReceived);
@@ -259,7 +358,12 @@ void SpotifyService::GetArtists() {
 
 void SpotifyService::ResetArtistsRequest() {
 
-  artists_request_.reset();
+  // The request is deleted later, it's disconnected first, so a reply which finishes before it's deleted can't report its results, and reset the next request.
+  if (artists_request_) {
+    QObject::disconnect(&*artists_request_, nullptr, this, nullptr);
+    QObject::disconnect(this, nullptr, &*artists_request_, nullptr);
+    artists_request_.reset();
+  }
 
 }
 
@@ -294,6 +398,7 @@ void SpotifyService::GetAlbums() {
     return;
   }
 
+  ResetAlbumsRequest();
   albums_request_.reset(new SpotifyRequest(this, network_, SpotifyBaseRequest::Type::FavouriteAlbums, this));
   QObject::connect(&*albums_request_, &SpotifyRequest::Results, this, &SpotifyService::AlbumsResultsReceived);
   QObject::connect(&*albums_request_, &SpotifyRequest::UpdateStatus, this, &SpotifyService::AlbumsUpdateStatusReceived);
@@ -306,7 +411,12 @@ void SpotifyService::GetAlbums() {
 
 void SpotifyService::ResetAlbumsRequest() {
 
-  albums_request_.reset();
+  // The request is deleted later, it's disconnected first, so a reply which finishes before it's deleted can't report its results, and reset the next request.
+  if (albums_request_) {
+    QObject::disconnect(&*albums_request_, nullptr, this, nullptr);
+    QObject::disconnect(this, nullptr, &*albums_request_, nullptr);
+    albums_request_.reset();
+  }
 
 }
 
@@ -341,6 +451,7 @@ void SpotifyService::GetSongs() {
     return;
   }
 
+  ResetSongsRequest();
   songs_request_.reset(new SpotifyRequest(this, network_, SpotifyBaseRequest::Type::FavouriteSongs, this));
   QObject::connect(&*songs_request_, &SpotifyRequest::Results, this, &SpotifyService::SongsResultsReceived);
   QObject::connect(&*songs_request_, &SpotifyRequest::UpdateStatus, this, &SpotifyService::SongsUpdateStatusReceived);
@@ -353,7 +464,12 @@ void SpotifyService::GetSongs() {
 
 void SpotifyService::ResetSongsRequest() {
 
-  songs_request_.reset();
+  // The request is deleted later, it's disconnected first, so a reply which finishes before it's deleted can't report its results, and reset the next request.
+  if (songs_request_) {
+    QObject::disconnect(&*songs_request_, nullptr, this, nullptr);
+    QObject::disconnect(this, nullptr, &*songs_request_, nullptr);
+    songs_request_.reset();
+  }
 
 }
 
@@ -434,8 +550,13 @@ void SpotifyService::SendSearch() {
       return;
   }
 
+  // The previous search request is deleted later, so disconnect it, otherwise its results can still arrive and end the new search.
+  if (search_request_) {
+    QObject::disconnect(&*search_request_, nullptr, this, nullptr);
+  }
   search_request_.reset(new SpotifyRequest(this, network_, type, this));
   QObject::connect(&*search_request_, &SpotifyRequest::Results, this, &SpotifyService::SearchResultsReceived);
+  QObject::connect(&*search_request_, &SpotifyRequest::SongsAvailable, this, &SpotifyService::SearchSongsAvailable);
   QObject::connect(&*search_request_, &SpotifyRequest::UpdateStatus, this, &SpotifyService::SearchUpdateStatus);
   QObject::connect(&*search_request_, &SpotifyRequest::ProgressSetMaximum, this, &SpotifyService::SearchProgressSetMaximum);
   QObject::connect(&*search_request_, &SpotifyRequest::UpdateProgress, this, &SpotifyService::SearchUpdateProgress);
@@ -448,6 +569,9 @@ void SpotifyService::SendSearch() {
 void SpotifyService::SearchResultsReceived(const int id, const SongMap &songs, const QString &error) {
 
   Q_EMIT SearchResults(id, songs, error);
-  search_request_.reset();
+  // Only the current search request is finished, not one started after these results.
+  if (id == search_id_) {
+    search_request_.reset();
+  }
 
 }

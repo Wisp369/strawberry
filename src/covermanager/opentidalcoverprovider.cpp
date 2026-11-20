@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2024-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2024-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -18,6 +18,7 @@
  */
 
 #include "config.h"
+#include "apicredentials.h"
 
 #include <QVariant>
 #include <QByteArray>
@@ -34,9 +35,12 @@
 #include <QScopeGuard>
 
 #include "includes/shared_ptr.h"
+#include "utilities/cryptutils.h"
 #include "core/networkaccessmanager.h"
 #include "core/logging.h"
 #include "core/oauthenticator.h"
+#include "core/settings.h"
+#include "constants/opentidalsettings.h"
 #include "albumcoverfetcher.h"
 #include "jsoncoverprovider.h"
 #include "opentidalcoverprovider.h"
@@ -47,11 +51,25 @@ namespace {
 constexpr char kSettingsGroup[] = "OpenTidal";
 constexpr char kOAuthAccessTokenUrl[] = "https://auth.tidal.com/v1/oauth2/token";
 constexpr char kApiUrl[] = "https://openapi.tidal.com/v2";
-constexpr char kApiClientIdB64[] = "RHBwV3FpTEM4ZFJSV1RJaQ==";
-constexpr char kApiClientSecretB64[] = "cGk0QmxpclZXQWlteWpBc0RnWmZ5RmVlRzA2b3E1blVBVTljUW1IdFhDST0=";
 constexpr char kContentTypeHeader[] = "application/vnd.api+json";
 constexpr int kSearchLimit = 6;
 constexpr const int kRequestsDelay = 300;
+
+QString CompiledClientId() {
+#ifdef OPENTIDAL_CLIENT_ID
+  return Utilities::MaybeDecryptApiCredential(QStringLiteral(OPENTIDAL_CLIENT_ID));
+#else
+  return QString();
+#endif
+}
+
+QString CompiledClientSecret() {
+#ifdef OPENTIDAL_CLIENT_SECRET
+  return Utilities::MaybeDecryptApiCredential(QStringLiteral(OPENTIDAL_CLIENT_SECRET));
+#else
+  return QString();
+#endif
+}
 }  // namespace
 
 using std::make_shared;
@@ -60,22 +78,70 @@ OpenTidalCoverProvider::OpenTidalCoverProvider(const SharedPtr<NetworkAccessMana
     : JsonCoverProvider(u"OpenTidal"_s, true, false, 2.5, true, false, network, parent),
       oauth_(new OAuthenticator(network, this)),
       timer_flush_requests_(new QTimer(this)),
+      api_credentials_initialized_(false),
       login_in_progress_(false) {
 
   oauth_->set_settings_group(QLatin1String(kSettingsGroup));
   oauth_->set_type(OAuthenticator::Type::Client_Credentials);
   oauth_->set_access_token_url(QUrl(QLatin1String(kOAuthAccessTokenUrl)));
-  oauth_->set_client_id(QString::fromLatin1(QByteArray::fromBase64(kApiClientIdB64)));
-  oauth_->set_client_secret(QString::fromLatin1(QByteArray::fromBase64(kApiClientSecretB64)));
   oauth_->set_use_local_redirect_server(false);
-  oauth_->set_random_port(false);
+  oauth_->set_port_type(OAuthenticator::PortType::SetToRedirectURL);
+  oauth_->set_use_pkce(true);
+
   QObject::connect(oauth_, &OAuthenticator::AuthenticationFinished, this, &OpenTidalCoverProvider::OAuthFinished);
 
   timer_flush_requests_->setInterval(kRequestsDelay);
   timer_flush_requests_->setSingleShot(false);
   QObject::connect(timer_flush_requests_, &QTimer::timeout, this, &OpenTidalCoverProvider::FlushRequests);
 
+  OpenTidalCoverProvider::ReloadSettings();
   oauth_->LoadSession();
+
+}
+
+bool OpenTidalCoverProvider::has_compiled_api_credentials() const {
+#if defined(OPENTIDAL_CLIENT_ID) && defined(OPENTIDAL_CLIENT_SECRET)
+  return true;
+#else
+  return false;
+#endif
+}
+
+QString OpenTidalCoverProvider::api_credentials_settings_group() const {
+  return QLatin1String(kSettingsGroup);
+}
+
+QString OpenTidalCoverProvider::api_credentials_use_custom_key() const {
+  return QLatin1String(OpenTidalSettings::kUseCustomApiCredentials);
+}
+
+QString OpenTidalCoverProvider::api_credentials_id_key() const {
+  return QLatin1String(OpenTidalSettings::kClientId);
+}
+
+QString OpenTidalCoverProvider::api_credentials_secret_key() const {
+  return QLatin1String(OpenTidalSettings::kClientSecret);
+}
+
+void OpenTidalCoverProvider::ReloadSettings() {
+
+  Settings s;
+  s.beginGroup(QLatin1String(kSettingsGroup));
+  const bool use_custom_api_credentials = !has_compiled_api_credentials() || s.value(OpenTidalSettings::kUseCustomApiCredentials, false).toBool();
+  const QString client_id = use_custom_api_credentials ? s.value(OpenTidalSettings::kClientId).toString() : CompiledClientId();
+  const QString client_secret = use_custom_api_credentials ? s.value(OpenTidalSettings::kClientSecret).toString() : CompiledClientSecret();
+  s.endGroup();
+
+  // Only clear a previously granted token (belonging to the old client id/secret) on an actual change after initialization - not on the very first ReloadSettings() call from the constructor, which would otherwise wipe a persisted session before LoadSession() reads it.
+  const bool api_credentials_changed = api_credentials_initialized_ && (client_id != client_id_ || client_secret != client_secret_);
+  client_id_ = client_id;
+  client_secret_ = client_secret;
+  oauth_->set_client_id(client_id_);
+  oauth_->set_client_secret(client_secret_);
+  if (api_credentials_changed) {
+    oauth_->ClearSession();
+  }
+  api_credentials_initialized_ = true;
 
 }
 
@@ -83,11 +149,18 @@ bool OpenTidalCoverProvider::StartSearch(const QString &artist, const QString &a
 
   if (artist.isEmpty() || album.isEmpty()) return false;
 
+  if (client_id_.isEmpty() || client_secret_.isEmpty()) {
+    Error(tr("Missing OpenTidal client ID and/or client secret."));
+    return false;
+  }
+
   if (!oauth_->authenticated() && !login_in_progress_ && (last_login_attempt_.isValid() && (QDateTime::currentSecsSinceEpoch() - last_login_attempt_.toSecsSinceEpoch()) < 120)) {
     return false;
   }
 
-  search_requests_queue_.enqueue(make_shared<QueuedSearchRequest>(make_shared<SearchRequest>(id, artist, album, title)));
+  SearchRequestPtr search_request = make_shared<SearchRequest>(id, artist, album, title);
+  search_requests_.insert(id, search_request);
+  search_requests_queue_.enqueue(make_shared<QueuedSearchRequest>(search_request));
 
   if (!timer_flush_requests_->isActive()) {
     timer_flush_requests_->start();
@@ -98,7 +171,33 @@ bool OpenTidalCoverProvider::StartSearch(const QString &artist, const QString &a
 }
 
 void OpenTidalCoverProvider::CancelSearch(const int id) {
-  Q_UNUSED(id);
+
+  if (!search_requests_.contains(id)) return;
+
+  // The search is finished without reporting the results, so replies received later are ignored, and don't add more requests.
+  SearchRequestPtr search_request = search_requests_.take(id);
+  search_request->finished = true;
+  search_request->albumcover_requests.clear();
+
+  // The requests are sent one at a time, the requests for the canceled search would otherwise still be sent before the requests for the next searches.
+  search_requests_queue_.removeIf([search_request](const QueuedSearchRequestPtr &queued_request) { return queued_request->search == search_request; });
+  albumcover_requests_queue_.removeIf([search_request](const QueuedAlbumCoverRequestPtr &queued_request) { return queued_request->search == search_request; });
+  artwork_requests_queue_.removeIf([search_request](const QueuedArtworkRequestPtr &queued_request) { return queued_request->search == search_request; });
+
+  if (search_requests_queue_.isEmpty() && albumcover_requests_queue_.isEmpty() && artwork_requests_queue_.isEmpty()) {
+    timer_flush_requests_->stop();
+  }
+
+}
+
+void OpenTidalCoverProvider::FinishSearch(SearchRequestPtr search_request) {
+
+  if (search_request->finished) return;
+
+  search_request->finished = true;
+  search_requests_.remove(search_request->id);
+  Q_EMIT SearchFinished(search_request->id, search_request->results);
+
 }
 
 void OpenTidalCoverProvider::FlushRequests() {
@@ -148,7 +247,9 @@ void OpenTidalCoverProvider::Login() {
 
 }
 
-void OpenTidalCoverProvider::OAuthFinished(const bool success, const QString &error) {
+void OpenTidalCoverProvider::OAuthFinished(const bool success, const QString &error, const bool invalid_grant) {
+
+  Q_UNUSED(invalid_grant);
 
   login_in_progress_ = false;
 
@@ -160,8 +261,9 @@ void OpenTidalCoverProvider::OAuthFinished(const bool success, const QString &er
     }
   }
   else {
-    qLog(Debug) << "OpenTidal: Authentication failed" << error;
+    Error(tr("Authentication failed: %1").arg(error));
     last_login_attempt_ = QDateTime::currentDateTime();
+    FinishAllSearches();
   }
 
 }
@@ -169,7 +271,7 @@ void OpenTidalCoverProvider::OAuthFinished(const bool success, const QString &er
 JsonBaseRequest::JsonObjectResult OpenTidalCoverProvider::ParseJsonObject(QNetworkReply *reply) {
 
   if (reply->error() != QNetworkReply::NoError && reply->error() < 200) {
-    return ReplyDataResult(ErrorCode::NetworkError, QStringLiteral("%1 (%2)").arg(reply->errorString()).arg(reply->error()));
+    return ReplyDataResult(ErrorCode::NetworkError, QStringLiteral("%1 (%2)").arg(reply->errorString(), QString::number(reply->error())));
   }
 
   JsonObjectResult result(ErrorCode::Success);
@@ -216,7 +318,7 @@ JsonBaseRequest::JsonObjectResult OpenTidalCoverProvider::ParseJsonObject(QNetwo
   if (result.error_code != ErrorCode::APIError) {
     if (reply->error() != QNetworkReply::NoError) {
       result.error_code = ErrorCode::NetworkError;
-      result.error_message = QStringLiteral("%1 (%2)").arg(reply->errorString()).arg(reply->error());
+      result.error_message = QStringLiteral("%1 (%2)").arg(reply->errorString(), QString::number(reply->error()));
     }
     else if (result.http_status_code != 200) {
       result.error_code = ErrorCode::HttpError;
@@ -248,7 +350,8 @@ void OpenTidalCoverProvider::SendSearchRequest(SearchRequestPtr search_request) 
   url_query.addQueryItem(u"countryCode"_s, u"US"_s);
   url_query.addQueryItem(u"limit"_s, QString::number(kSearchLimit));
   url_query.addQueryItem(u"include"_s, u"albums"_s);
-  QUrl url(QLatin1String(kApiUrl) + "/searchResults/"_L1 + QString::fromUtf8(QUrl::toPercentEncoding(query)));
+  url_query.addQueryItem(u"filter[query]"_s, QString::fromUtf8(QUrl::toPercentEncoding(u'"' + query + u'"')));
+  QUrl url(QLatin1String(kApiUrl) + "/searchResults"_L1);
   url.setQuery(url_query);
   QNetworkRequest network_request(url);
   network_request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -270,18 +373,25 @@ void OpenTidalCoverProvider::HandleSearchReply(QNetworkReply *reply, SearchReque
   QObject::disconnect(reply, nullptr, this, nullptr);
   reply->deleteLater();
 
-  const QScopeGuard search_finished = qScopeGuard([this, search_request]() {
-    if (!search_request->finished && search_request->albumcover_requests.isEmpty()) {
-      Q_EMIT SearchFinished(search_request->id, search_request->results);
-      search_request->finished = true;
+  // The search was canceled, or finished when logging in failed.
+  if (search_request->finished) return;
+
+  QScopeGuard search_finished = qScopeGuard([this, search_request]() {
+    if (search_request->albumcover_requests.isEmpty()) {
+      FinishSearch(search_request);
     }
   });
 
   const JsonObjectResult json_object_result = ParseJsonObject(reply);
   if (!json_object_result.success()) {
     Error(json_object_result.error_message);
+    // Try again after logging in, the search is not finished then.
     if (login_in_progress_) {
+      search_finished.dismiss();
       search_requests_queue_.prepend(make_shared<QueuedSearchRequest>(search_request));
+      if (!timer_flush_requests_->isActive()) {
+        timer_flush_requests_->start();
+      }
     }
     return;
   }
@@ -330,7 +440,7 @@ void OpenTidalCoverProvider::SendAlbumCoverRequest(SearchRequestPtr search_reque
 
   QUrlQuery url_query;
   url_query.addQueryItem(u"countryCode"_s, u"US"_s);
-  QUrl url(QLatin1String(kApiUrl) + QLatin1String("/albums/%1/relationships/coverArt"_L1).arg(albumcover_request->album_id));
+  QUrl url(QLatin1String(kApiUrl) + QStringLiteral("/albums/%1/relationships/coverArt").arg(albumcover_request->album_id));
   url.setQuery(url_query);
   QNetworkRequest network_request(url);
   network_request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -352,21 +462,28 @@ void OpenTidalCoverProvider::HandleAlbumCoverReply(QNetworkReply *reply, SearchR
   QObject::disconnect(reply, nullptr, this, nullptr);
   reply->deleteLater();
 
-  const QScopeGuard search_finished = qScopeGuard([this, search_request, albumcover_request]() {
+  // The search was canceled, or finished when logging in failed.
+  if (search_request->finished) return;
+
+  QScopeGuard search_finished = qScopeGuard([this, search_request, albumcover_request]() {
     if (albumcover_request->artwork_requests.isEmpty()) {
       search_request->albumcover_requests.removeAll(albumcover_request);
     }
-    if (!search_request->finished && search_request->albumcover_requests.isEmpty()) {
-      Q_EMIT SearchFinished(search_request->id, search_request->results);
-      search_request->finished = true;
+    if (search_request->albumcover_requests.isEmpty()) {
+      FinishSearch(search_request);
     }
   });
 
   const JsonObjectResult json_object_result = ParseJsonObject(reply);
   if (!json_object_result.success()) {
     Error(json_object_result.error_message);
+    // Try again after logging in, keep the request in the search, so the search is not finished before it.
     if (login_in_progress_) {
+      search_finished.dismiss();
       albumcover_requests_queue_.prepend(make_shared<QueuedAlbumCoverRequest>(search_request, albumcover_request));
+      if (!timer_flush_requests_->isActive()) {
+        timer_flush_requests_->start();
+      }
     }
     return;
   }
@@ -433,22 +550,29 @@ void OpenTidalCoverProvider::HandleArtworkReply(QNetworkReply *reply, SearchRequ
   QObject::disconnect(reply, nullptr, this, nullptr);
   reply->deleteLater();
 
-  const QScopeGuard search_finished = qScopeGuard([this, search_request, albumcover_request, artwork_request]() {
+  // The search was canceled, or finished when logging in failed.
+  if (search_request->finished) return;
+
+  QScopeGuard search_finished = qScopeGuard([this, search_request, albumcover_request, artwork_request]() {
     albumcover_request->artwork_requests.removeAll(artwork_request);
     if (albumcover_request->artwork_requests.isEmpty()) {
       search_request->albumcover_requests.removeAll(albumcover_request);
     }
-    if (!search_request->finished && search_request->albumcover_requests.isEmpty()) {
-      Q_EMIT SearchFinished(search_request->id, search_request->results);
-      search_request->finished = true;
+    if (search_request->albumcover_requests.isEmpty()) {
+      FinishSearch(search_request);
     }
   });
 
   const JsonObjectResult json_object_result = ParseJsonObject(reply);
   if (!json_object_result.success()) {
     Error(json_object_result.error_message);
+    // Try again after logging in, keep the request in the album cover request, so the search is not finished before it.
     if (login_in_progress_) {
+      search_finished.dismiss();
       artwork_requests_queue_.prepend(make_shared<QueuedArtworkRequest>(search_request, albumcover_request, artwork_request));
+      if (!timer_flush_requests_->isActive()) {
+        timer_flush_requests_->start();
+      }
     }
     return;
   }
@@ -499,14 +623,21 @@ void OpenTidalCoverProvider::HandleArtworkReply(QNetworkReply *reply, SearchRequ
 
 void OpenTidalCoverProvider::FinishAllSearches() {
 
+  // The album cover and artwork requests that are waiting to be sent, also the ones to try again after logging in, can't be sent either, so finish their searches with the results so far.
+  QList<SearchRequestPtr> search_requests;
   while (!search_requests_queue_.isEmpty()) {
-    QueuedSearchRequestPtr queued_search_request = search_requests_queue_.dequeue();
-    SearchRequestPtr search_request = queued_search_request->search;
+    search_requests << search_requests_queue_.dequeue()->search;
+  }
+  while (!albumcover_requests_queue_.isEmpty()) {
+    search_requests << albumcover_requests_queue_.dequeue()->search;
+  }
+  while (!artwork_requests_queue_.isEmpty()) {
+    search_requests << artwork_requests_queue_.dequeue()->search;
+  }
+
+  for (const SearchRequestPtr &search_request : std::as_const(search_requests)) {
     search_request->albumcover_requests.clear();
-    if (!search_request->finished) {
-      Q_EMIT SearchFinished(search_request->id, CoverProviderSearchResults());
-      search_request->finished = true;
-    }
+    FinishSearch(search_request);
   }
 
   timer_flush_requests_->stop();

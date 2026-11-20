@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -25,12 +25,14 @@
 #include <QSettings>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QMessageBox>
 #include <QEvent>
 
+#include "includes/shared_ptr.h"
 #include "settingsdialog.h"
 #include "tidalsettingspage.h"
 #include "ui_tidalsettingspage.h"
@@ -50,6 +52,9 @@ TidalSettingsPage::TidalSettingsPage(SettingsDialog *dialog, SharedPtr<TidalServ
 
   ui_->setupUi(this);
   setWindowIcon(IconLoader::Load(u"tidal"_s, true, 0, 32));
+
+  QObject::connect(ui_->checkbox_use_custom_client_id, &QCheckBox::toggled, ui_->client_id, &QLineEdit::setEnabled);
+  QObject::connect(ui_->checkbox_use_custom_client_id, &QCheckBox::toggled, ui_->label_client_id, &QLabel::setEnabled);
 
   QObject::connect(ui_->button_login, &QPushButton::clicked, this, &TidalSettingsPage::LoginClicked);
   QObject::connect(ui_->login_state, &LoginStateWidget::LogoutClicked, this, &TidalSettingsPage::LogoutClicked);
@@ -76,6 +81,7 @@ TidalSettingsPage::TidalSettingsPage(SettingsDialog *dialog, SharedPtr<TidalServ
   ui_->streamurl->addItem(u"streamurl"_s, static_cast<int>(StreamUrlMethod::StreamUrl));
   ui_->streamurl->addItem(u"urlpostpaywall"_s, static_cast<int>(StreamUrlMethod::UrlPostPaywall));
   ui_->streamurl->addItem(u"playbackinfopostpaywall"_s, static_cast<int>(StreamUrlMethod::PlaybackInfoPostPaywall));
+  ui_->streamurl->addItem(u"playbackinfo"_s, static_cast<int>(StreamUrlMethod::PlaybackInfo));
 
 }
 
@@ -92,19 +98,33 @@ void TidalSettingsPage::Load() {
 
   Settings s;
   s.beginGroup(kSettingsGroup);
-  ui_->enable->setChecked(s.value(kEnabled, false).toBool());
-  ui_->client_id->setText(s.value(kClientId).toString());
-  ComboBoxLoadFromSettings(s, ui_->quality, QLatin1String(kQuality), u"LOSSLESS"_s);
-  ui_->searchdelay->setValue(s.value(kSearchDelay, 1500).toInt());
-  ui_->artistssearchlimit->setValue(s.value("kArtistsSearchLimit", 4).toInt());
-  ui_->albumssearchlimit->setValue(s.value(kAlbumsSearchLimit, 10).toInt());
-  ui_->songssearchlimit->setValue(s.value(kSongsSearchLimit, 10).toInt());
-  ui_->checkbox_fetchalbums->setChecked(s.value(kFetchAlbums, false).toBool());
-  ui_->checkbox_download_album_covers->setChecked(s.value(kDownloadAlbumCovers, true).toBool());
-  ComboBoxLoadFromSettings(s, ui_->coversize, QLatin1String(kCoverSize), u"640x640"_s);
-  ui_->streamurl->setCurrentIndex(ui_->streamurl->findData(s.value(kStreamUrl, static_cast<int>(StreamUrlMethod::StreamUrl)).toInt()));
-  ui_->checkbox_album_explicit->setChecked(s.value(kAlbumExplicit, false).toBool());
-  ui_->checkbox_remove_remastered->setChecked(s.value(kRemoveRemastered, true).toBool());
+  ui_->enable->setChecked(s.value(kEnabled, kDefaultEnabled).toBool());
+  const QString client_id = s.value(kClientId).toString();
+  ui_->client_id->setText(client_id);
+  if (TidalService::HasCompiledCredentials()) {
+    ui_->checkbox_use_custom_client_id->setVisible(true);
+    const bool use_custom_client_id = s.value(kUseCustomClientId, !client_id.isEmpty()).toBool();
+    ui_->checkbox_use_custom_client_id->setChecked(use_custom_client_id);
+    ui_->client_id->setEnabled(use_custom_client_id);
+    ui_->label_client_id->setEnabled(use_custom_client_id);
+  }
+  else {
+    ui_->checkbox_use_custom_client_id->setVisible(false);
+    ui_->client_id->setEnabled(true);
+    ui_->label_client_id->setEnabled(true);
+  }
+  ComboBoxLoadFromSettings(s, ui_->quality, QLatin1String(kQuality), QLatin1String(kDefaultQuality));
+  ui_->searchdelay->setValue(s.value(kSearchDelay, kDefaultSearchDelay).toInt());
+  ui_->artistssearchlimit->setValue(s.value(kArtistsSearchLimit, kDefaultArtistsSearchLimit).toInt());
+  ui_->albumssearchlimit->setValue(s.value(kAlbumsSearchLimit, kDefaultAlbumsSearchLimit).toInt());
+  ui_->songssearchlimit->setValue(s.value(kSongsSearchLimit, kDefaultSongsSearchLimit).toInt());
+  ui_->checkbox_fetchalbums->setChecked(s.value(kFetchAlbums, kDefaultFetchAlbums).toBool());
+  ui_->checkbox_download_album_covers->setChecked(s.value(kDownloadAlbumCovers, kDefaultDownloadAlbumCovers).toBool());
+  ComboBoxLoadFromSettings(s, ui_->coversize, QLatin1String(kCoverSize), QLatin1String(kDefaultCoverSize));
+  ui_->streamurl->setCurrentIndex(ui_->streamurl->findData(s.value(kStreamUrl, static_cast<int>(kDefaultStreamUrl)).toInt()));
+  ui_->checkbox_album_explicit->setChecked(s.value(kAlbumExplicit, kDefaultAlbumExplicit).toBool());
+  ui_->checkbox_remove_remastered->setChecked(s.value(kRemoveRemastered, kDefaultRemoveRemastered).toBool());
+  ui_->checkbox_show_search_album_quality->setChecked(s.value(kShowSearchAlbumQuality, kDefaultShowSearchAlbumQuality).toBool());
   s.endGroup();
 
   if (service_->authenticated()) {
@@ -122,19 +142,8 @@ void TidalSettingsPage::Save() {
   Settings s;
   s.beginGroup(kSettingsGroup);
   s.setValue(kEnabled, ui_->enable->isChecked());
-  if (s.contains(kOAuth)) {
-    s.remove(kOAuth);
-  }
-  if (s.contains(kApiToken)) {
-    s.remove(kApiToken);
-  }
-  if (s.contains(kUsername)) {
-    s.remove(kUsername);
-  }
-  if (s.contains(kPassword)) {
-    s.remove(kPassword);
-  }
   s.setValue(kClientId, ui_->client_id->text());
+  s.setValue(kUseCustomClientId, ui_->checkbox_use_custom_client_id->isChecked());
   s.setValue(kQuality, ui_->quality->currentData().toString());
   s.setValue(kSearchDelay, ui_->searchdelay->value());
   s.setValue(kArtistsSearchLimit, ui_->artistssearchlimit->value());
@@ -146,17 +155,22 @@ void TidalSettingsPage::Save() {
   s.setValue(kStreamUrl, ui_->streamurl->currentData().toInt());
   s.setValue(kAlbumExplicit, ui_->checkbox_album_explicit->isChecked());
   s.setValue(kRemoveRemastered, ui_->checkbox_remove_remastered->isChecked());
+  s.setValue(kShowSearchAlbumQuality, ui_->checkbox_show_search_album_quality->isChecked());
   s.endGroup();
 
 }
 
 void TidalSettingsPage::LoginClicked() {
 
-  if (ui_->client_id->text().isEmpty()) {
+  // When not using a custom client ID, ui_->client_id is intentionally left blank (see Load()) - fall back to the compiled-in default rather than treating that as "missing". Mirrors TidalService::ReloadSettings()'s own use_custom_client_id logic.
+  const bool use_custom_client_id = !TidalService::HasCompiledCredentials() || ui_->checkbox_use_custom_client_id->isChecked();
+  const QString client_id = use_custom_client_id ? ui_->client_id->text() : TidalService::CompiledClientId();
+
+  if (client_id.isEmpty()) {
     QMessageBox::critical(this, tr("Configuration incomplete"), tr("Missing Tidal client ID."));
     return;
   }
-  Q_EMIT Authorize(ui_->client_id->text());
+  Q_EMIT Authorize(client_id);
   ui_->button_login->setEnabled(false);
 
 }

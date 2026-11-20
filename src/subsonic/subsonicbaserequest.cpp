@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2019-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -20,7 +20,6 @@
 #include "config.h"
 
 #include <utility>
-#include <memory>
 
 #include <QtGlobal>
 #include <QObject>
@@ -29,7 +28,6 @@
 #include <QString>
 #include <QUrl>
 #include <QUrlQuery>
-#include <QNetworkAccessManager>
 #include <QNetworkRequest>
 #include <QNetworkReply>
 #include <QCryptographicHash>
@@ -40,6 +38,9 @@
 #include <QJsonObject>
 #include <QJsonValue>
 
+#include "includes/shared_ptr.h"
+#include "core/networkaccessmanager.h"
+#include "utilities/strutils.h"
 #include "utilities/randutils.h"
 #include "subsonicservice.h"
 #include "subsonicbaserequest.h"
@@ -47,16 +48,11 @@
 #include "constants/subsonicsettings.h"
 
 using namespace Qt::Literals::StringLiterals;
-using std::make_shared;
 
-SubsonicBaseRequest::SubsonicBaseRequest(SubsonicService *service, QObject *parent)
+SubsonicBaseRequest::SubsonicBaseRequest(SubsonicService *service, const SharedPtr<NetworkAccessManager> network, QObject *parent)
     : QObject(parent),
-      service_(service),
-      network_(new QNetworkAccessManager) {
-
-  network_->setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);
-
-}
+      network_(network),
+      service_(service) {}
 
 QUrl SubsonicBaseRequest::CreateUrl(const QUrl &server_url, const SubsonicSettings::AuthMethod auth_method, const QString &username, const QString &password, const QString &ressource_name, const ParamList &params_provided) {
 
@@ -112,6 +108,9 @@ QNetworkReply *SubsonicBaseRequest::CreateGetRequest(const QString &ressource_na
   network_request.setHeader(QNetworkRequest::ContentTypeHeader, u"application/x-www-form-urlencoded"_s);
   network_request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
   network_request.setAttribute(QNetworkRequest::Http2AllowedAttribute, http2());
+  network_request.setTransferTimeout(QNetworkRequest::DefaultTransferTimeoutConstant);
+  network_request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+  network_request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
 
   QNetworkReply *reply = network_->get(network_request);
   QObject::connect(reply, &QNetworkReply::sslErrors, this, &SubsonicBaseRequest::HandleSSLErrors);
@@ -133,7 +132,7 @@ void SubsonicBaseRequest::HandleSSLErrors(const QList<QSslError> &ssl_errors) {
 JsonBaseRequest::JsonObjectResult SubsonicBaseRequest::ParseJsonObject(QNetworkReply *reply) {
 
   if (reply->error() != QNetworkReply::NoError && reply->error() < 200) {
-    return JsonObjectResult(ErrorCode::NetworkError, QStringLiteral("%1 (%2)").arg(reply->errorString()).arg(reply->error()));
+    return JsonObjectResult(ErrorCode::NetworkError, QStringLiteral("%1 (%2)").arg(Utilities::RedactUrls(reply->errorString()), QString::number(reply->error())));
   }
 
   JsonObjectResult result(ErrorCode::Success);
@@ -154,16 +153,29 @@ JsonBaseRequest::JsonObjectResult SubsonicBaseRequest::ParseJsonObject(QNetworkR
           const int code = object_error["code"_L1].toInt();
           const QString message = object_error["message"_L1].toString();
           result.error_code = ErrorCode::APIError;
-          result.error_message = QStringLiteral("%s (%s)").arg(message, code);
+          result.error_message = QStringLiteral("%1 (%2)").arg(message, QString::number(code));
+        }
+      }
+      else if (json_object.contains("subsonic-response"_L1) && json_object["subsonic-response"_L1].isObject()) {
+        // Subsonic servers send API errors, like a wrong password or a missing album, with HTTP status 200, as a "failed" status with an error object in the response.
+        const QJsonObject object_response = json_object["subsonic-response"_L1].toObject();
+        if (object_response["status"_L1].toString().compare("failed"_L1, Qt::CaseInsensitive) == 0) {
+          const QJsonObject object_error = object_response["error"_L1].toObject();
+          const QString message = object_error["message"_L1].toString();
+          result.error_code = ErrorCode::APIError;
+          if (object_error.contains("code"_L1)) {
+            result.error_message = QStringLiteral("%1 (%2)").arg(message.isEmpty() ? u"Unknown error"_s : message, QString::number(object_error["code"_L1].toInt()));
+          }
+          else {
+            result.error_message = message.isEmpty() ? u"Server reported a failure without an error message."_s : message;
+          }
+        }
+        else {
+          result.json_object = object_response;
         }
       }
       else {
-        if (json_object.contains("subsonic-response"_L1) && json_object["subsonic-response"_L1].isObject()) {
-          result.json_object = json_object["subsonic-response"_L1].toObject();
-        }
-        else {
-          result.json_object = json_object;
-        }
+        result.json_object = json_object;
       }
     }
     else {
@@ -175,7 +187,7 @@ JsonBaseRequest::JsonObjectResult SubsonicBaseRequest::ParseJsonObject(QNetworkR
   if (result.error_code != ErrorCode::APIError) {
     if (reply->error() != QNetworkReply::NoError) {
       result.error_code = ErrorCode::NetworkError;
-      result.error_message = QStringLiteral("%1 (%2)").arg(reply->errorString()).arg(reply->error());
+      result.error_message = QStringLiteral("%1 (%2)").arg(Utilities::RedactUrls(reply->errorString()), QString::number(reply->error()));
     }
     else if (result.http_status_code != 200) {
       result.error_code = ErrorCode::HttpError;

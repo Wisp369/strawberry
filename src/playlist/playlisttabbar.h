@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2020-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2020-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -64,11 +64,14 @@ class PlaylistTabBar : public QTabBar {
 
   // Utility functions that use IDs rather than indexes
   void set_current_id(const int id);
-  void set_icon_by_id(const int id, const QIcon &icon);
+  // Sets the icon of the active playlist, and removes the icon from the other tabs, a null icon removes all the icons.
+  void SetActiveIcon(const int id, const QIcon &icon);
   void set_text_by_id(const int id, const QString &text);
 
   void RemoveTab(const int id);
   void InsertTab(const int id, const int index, const QString &text, const bool favorite);
+
+  void CloseCurrentTab();
 
  Q_SIGNALS:
   void CurrentIdChanged(const int id);
@@ -77,6 +80,7 @@ class PlaylistTabBar : public QTabBar {
   void Save(const int id);
   void PlaylistOrderChanged(const QList<int> &ids);
   void PlaylistFavorited(const int id, const bool favorite);
+  void LastTabCloseRequested();
 
  protected:
   void contextMenuEvent(QContextMenuEvent *e) override;
@@ -123,6 +127,8 @@ class PlaylistTabBar : public QTabBar {
 
   // Editor for inline renaming
   RenameTabLineEdit *rename_editor_;
+  // The playlist being renamed inline, kept by id since tabs can be closed or moved while the editor is open.
+  int rename_playlist_id_;
 };
 
 #endif  // PLAYLISTTABBAR_H

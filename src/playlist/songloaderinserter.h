@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2019-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -52,7 +52,7 @@ class SongLoaderInserter : public QObject {
 
   ~SongLoaderInserter() override;
 
-  void Load(Playlist *destination, const int row, const bool play_now, const bool enqueue, const bool enqueue_next, const QList<QUrl> &urls);
+  void Load(Playlist *destination, const int row, const bool play_now, const bool enqueue, const bool enqueue_next, const QList<QUrl> &urls, const bool signal = false);
   void LoadAudioCD(Playlist *destination, const int row, const bool play_now, const bool enqueue, const bool enqueue_next);
 
  Q_SIGNALS:
@@ -61,11 +61,12 @@ class SongLoaderInserter : public QObject {
   void EffectiveLoadFinished(const SongList &songs);
 
  private Q_SLOTS:
-  void DestinationDestroyed();
+  void ReleaseDestination();
   void AudioCDTracksLoadedSlot();
   void AudioCDTracksUpdatedSlot();
   void AudioCDLoadingFinishedSlot(const bool success);
   void InsertSongs();
+  void UpdateItems(const SongList &songs);
 
  private:
   void AsyncLoad();
@@ -81,6 +82,7 @@ class SongLoaderInserter : public QObject {
   bool play_now_;
   bool enqueue_;
   bool enqueue_next_;
+  bool signal_;
 
   SongList songs_;
   QString playlist_name_;

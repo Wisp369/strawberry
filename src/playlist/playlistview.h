@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2024, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -120,7 +120,7 @@ class PlaylistView : public QTreeView {
  Q_SIGNALS:
   void PlayItem(const QModelIndex idx, const Playlist::AutoScroll autoscroll);
   void PlayPause(const quint64 offset_nanosec = 0, const Playlist::AutoScroll autoscroll = Playlist::AutoScroll::Never);
-  void RightClicked(const QPoint global_pos, const QModelIndex idx);
+  void ShowPlaylistContextMenu(const QPoint global_pos, const QModelIndex idx);
   void SeekForward();
   void SeekBackward();
   void FocusOnFilterSignal(QKeyEvent *event);
@@ -145,6 +145,7 @@ class PlaylistView : public QTreeView {
   bool eventFilter(QObject *object, QEvent *event) override;
   void focusInEvent(QFocusEvent *event) override;
   void resizeEvent(QResizeEvent *event) override;
+  void changeEvent(QEvent *event) override;
 
   // QTreeView
   void drawTree(QPainter *painter, const QRegion &region) const;
@@ -180,6 +181,7 @@ class PlaylistView : public QTreeView {
   void SetRatingLockStatus(const bool state);
   void RatingHoverIn(const QModelIndex &idx, const QPoint pos);
   void RatingHoverOut();
+  void SortStateChanged(const bool is_sorted, const Playlist::Column column, const Qt::SortOrder sort_order);
 
  private:
   void LoadHeaderState();

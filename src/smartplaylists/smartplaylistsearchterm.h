@@ -2,6 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
+ * Copyright 2022-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -27,6 +28,7 @@
 #include <QList>
 #include <QDataStream>
 #include <QVariant>
+#include <QVariantList>
 #include <QString>
 
 class SmartPlaylistSearchTerm {
@@ -130,7 +132,7 @@ class SmartPlaylistSearchTerm {
   // For relative dates, we need a second parameter, might be useful somewhere else
   QVariant second_value_;
 
-  QString ToSql() const;
+  QString ToSql(QVariantList &bound_values) const;
   bool is_valid() const;
   bool operator==(const SmartPlaylistSearchTerm &other) const;
   bool operator!=(const SmartPlaylistSearchTerm &other) const { return !(*this == other); }

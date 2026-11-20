@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2018, Vikram Ambrose <ambroseworks@gmail.com>
- * Copyright 2018-2024, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -52,6 +52,9 @@ class FancyTabWidget : public QTabWidget {
     IconsSidebar,
   };
 
+  static const char *kTabMode;
+  static const char *kCurrentTab;
+
   Mode mode() const { return mode_; }
   int iconsize_smallsidebar() const { return iconsize_smallsidebar_; }
   int iconsize_largesidebar() const { return iconsize_largesidebar_; }
@@ -76,7 +79,7 @@ class FancyTabWidget : public QTabWidget {
   static QColor DefaultTabbarBgColor();
 
  public Q_SLOTS:
-  void SetMode(const Mode mode);
+  void SetMode(const FancyTabWidget::Mode mode);
   void SetCurrentIndex(int idx);
 
  private Q_SLOTS:
@@ -91,7 +94,7 @@ class FancyTabWidget : public QTabWidget {
   void addMenuItem(QActionGroup *group, const QString &text, Mode mode);
 
  Q_SIGNALS:
-  void ModeChanged(const Mode mode);
+  void ModeChanged(const FancyTabWidget::Mode mode);
   void CurrentTabChanged(const int idx);
 
  private:

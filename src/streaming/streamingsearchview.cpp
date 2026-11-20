@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This code was part of Clementine (GlobalSearch)
  * Copyright 2012, David Sansome <me@davidsansome.com>
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -33,12 +33,10 @@
 #include <QApplication>
 #include <QWidget>
 #include <QTimer>
-#include <QPair>
 #include <QList>
 #include <QMap>
 #include <QString>
-#include <QStringList>
-#include <QRegularExpression>
+#include <QPersistentModelIndex>
 #include <QPixmap>
 #include <QPixmapCache>
 #include <QPainter>
@@ -74,7 +72,6 @@
 #include "collection/savedgroupingmanager.h"
 #include "covermanager/albumcoverloader.h"
 #include "covermanager/albumcoverloaderresult.h"
-#include "streamsongmimedata.h"
 #include "streamingservice.h"
 #include "streamingsearchitemdelegate.h"
 #include "streamingsearchmodel.h"
@@ -87,6 +84,12 @@ using std::make_unique;
 using namespace Qt::Literals::StringLiterals;
 
 namespace {
+constexpr char kPrettyCovers[] = "pretty_covers";
+constexpr char kSearchType[] = "type";
+constexpr char kSearchGroupByVersion[] = "search_group_by_version";
+constexpr char kSearchGroupBy1[] = "search_group_by1";
+constexpr char kSearchGroupBy2[] = "search_group_by2";
+constexpr char kSearchGroupBy3[] = "search_group_by3";
 constexpr int kSwapModelsTimeoutMsec = 250;
 constexpr int kDelayedSearchTimeoutMs = 200;
 constexpr int kArtHeight = 32;
@@ -97,15 +100,17 @@ StreamingSearchView::StreamingSearchView(QWidget *parent)
       service_(nullptr),
       ui_(new Ui_StreamingSearchView),
       context_menu_(nullptr),
+      search_for_this_(nullptr),
       group_by_actions_(nullptr),
       front_model_(nullptr),
       back_model_(nullptr),
       current_model_(nullptr),
-      front_proxy_(new StreamingSearchSortModel(this)),
-      back_proxy_(new StreamingSearchSortModel(this)),
-      current_proxy_(front_proxy_),
+      front_proxy_(nullptr),
+      back_proxy_(nullptr),
       swap_models_timer_(new QTimer(this)),
       use_pretty_covers_(true),
+      show_search_album_edition_(false),
+      show_search_album_quality_(false),
       search_type_(StreamingService::SearchType::Artists),
       search_error_(false),
       last_search_id_(0),
@@ -158,11 +163,7 @@ void StreamingSearchView::Init(const StreamingServicePtr service, const SharedPt
   front_proxy_ = new StreamingSearchSortModel(this);
   back_proxy_ = new StreamingSearchSortModel(this);
 
-  front_model_->set_proxy(front_proxy_);
-  back_model_->set_proxy(back_proxy_);
-
   current_model_ = front_model_;
-  current_proxy_ = front_proxy_;
 
   // Set up the sorting proxy model
   front_proxy_->setSourceModel(front_model_);
@@ -189,7 +190,6 @@ void StreamingSearchView::Init(const StreamingServicePtr service, const SharedPt
   QObject::connect(ui_->radiobutton_search_albums, &QRadioButton::clicked, this, &StreamingSearchView::SearchAlbumsClicked);
   QObject::connect(ui_->radiobutton_search_songs, &QRadioButton::clicked, this, &StreamingSearchView::SearchSongsClicked);
   QObject::connect(group_by_actions_, &QActionGroup::triggered, this, &StreamingSearchView::GroupByClicked);
-  QObject::connect(group_by_actions_, &QActionGroup::triggered, this, &StreamingSearchView::GroupByClicked);
 
   QObject::connect(ui_->search, &SearchField::textChanged, this, &StreamingSearchView::TextEdited);
   QObject::connect(ui_->results, &AutoExpandingTreeView::AddToPlaylistSignal, this, &StreamingSearchView::AddToPlaylist);
@@ -199,6 +199,7 @@ void StreamingSearchView::Init(const StreamingServicePtr service, const SharedPt
   QObject::connect(&*service_, &StreamingService::SearchProgressSetMaximum, this, &StreamingSearchView::ProgressSetMaximum);
   QObject::connect(&*service_, &StreamingService::SearchUpdateProgress, this, &StreamingSearchView::UpdateProgress);
   QObject::connect(&*service_, &StreamingService::SearchResults, this, &StreamingSearchView::SearchDone);
+  QObject::connect(&*service_, &StreamingService::SearchSongsAvailable, this, &StreamingSearchView::SearchSongsAvailable);
 
   QObject::connect(&*albumcover_loader_, &AlbumCoverLoader::AlbumCoverLoaded, this, &StreamingSearchView::AlbumCoverLoaded);
 
@@ -215,13 +216,13 @@ void StreamingSearchView::ReloadSettings() {
   // Collection settings
 
   s.beginGroup(service_->settings_group());
-  use_pretty_covers_ = s.value("pretty_covers", true).toBool();
+  use_pretty_covers_ = s.value(kPrettyCovers, true).toBool();
   front_model_->set_use_pretty_covers(use_pretty_covers_);
   back_model_->set_use_pretty_covers(use_pretty_covers_);
 
   // Streaming search settings
 
-  search_type_ = static_cast<StreamingService::SearchType>(s.value("type", static_cast<int>(StreamingService::SearchType::Artists)).toInt());
+  search_type_ = static_cast<StreamingService::SearchType>(s.value(kSearchType, static_cast<int>(StreamingService::SearchType::Artists)).toInt());
   switch (search_type_) {
     case StreamingService::SearchType::Artists:
       ui_->radiobutton_search_artists->setChecked(true);
@@ -234,20 +235,30 @@ void StreamingSearchView::ReloadSettings() {
       break;
   }
 
-  int group_by_version = s.value("search_group_by_version", 0).toInt();
-  if (group_by_version == 1 && s.contains("search_group_by1") && s.contains("search_group_by2") && s.contains("search_group_by3")) {
-    SetGroupBy(CollectionModel::Grouping(
-        static_cast<CollectionModel::GroupBy>(s.value("search_group_by1", static_cast<int>(CollectionModel::GroupBy::AlbumArtist)).toInt()),
-        static_cast<CollectionModel::GroupBy>(s.value("search_group_by2", static_cast<int>(CollectionModel::GroupBy::AlbumDisc)).toInt()),
-        static_cast<CollectionModel::GroupBy>(s.value("search_group_by3", static_cast<int>(CollectionModel::GroupBy::None)).toInt())));
+  int group_by_version = s.value(kSearchGroupByVersion, 0).toInt();
+  if (group_by_version == 1 && s.contains(kSearchGroupBy1) && s.contains(kSearchGroupBy2) && s.contains(kSearchGroupBy3)) {
+    ApplyGroupBy(CollectionModel::Grouping(
+        static_cast<CollectionModel::GroupBy>(s.value(kSearchGroupBy1, static_cast<int>(CollectionModel::GroupBy::AlbumArtist)).toInt()),
+        static_cast<CollectionModel::GroupBy>(s.value(kSearchGroupBy2, static_cast<int>(CollectionModel::GroupBy::AlbumDisc)).toInt()),
+        static_cast<CollectionModel::GroupBy>(s.value(kSearchGroupBy3, static_cast<int>(CollectionModel::GroupBy::None)).toInt())));
   }
   else {
-    SetGroupBy(CollectionModel::Grouping(CollectionModel::GroupBy::AlbumArtist, CollectionModel::GroupBy::AlbumDisc, CollectionModel::GroupBy::None));
+    ApplyGroupBy(CollectionModel::Grouping(CollectionModel::GroupBy::AlbumArtist, CollectionModel::GroupBy::AlbumDisc, CollectionModel::GroupBy::None));
   }
   s.endGroup();
 
+  // Rebuild the displayed results if the album edition or quality setting changed, since they are part of the album text.
+  if (service_->show_search_album_edition() != show_search_album_edition_ || service_->show_search_album_quality() != show_search_album_quality_) {
+    show_search_album_edition_ = service_->show_search_album_edition();
+    show_search_album_quality_ = service_->show_search_album_quality();
+    // Rebuilding removes all items, so the QModelIndex in the cover requests become invalid.
+    cover_loader_tasks_.clear();
+    front_model_->ReloadResults();
+    back_model_->ReloadResults();
+  }
+
   s.beginGroup(AppearanceSettings::kSettingsGroup);
-  int iconsize = s.value(AppearanceSettings::kIconSizeConfigureButtons, 20).toInt();
+  int iconsize = s.value(AppearanceSettings::kIconSizeConfigureButtons, AppearanceSettings::kDefaultIconSizeConfigureButtons).toInt();
   s.endGroup();
 
   ui_->settings->setIconSize(QSize(iconsize, iconsize));
@@ -336,9 +347,7 @@ bool StreamingSearchView::ResultsContextMenuEvent(QContextMenuEvent *e) {
       context_menu_->addSeparator();
     }
 
-    if (ui_->results->selectionModel() && ui_->results->selectionModel()->selectedRows().length() == 1) {
-      context_actions_ << context_menu_->addAction(IconLoader::Load(u"search"_s), tr("Search for this"), this, &StreamingSearchView::SearchForThis);
-    }
+    search_for_this_ = context_menu_->addAction(IconLoader::Load(u"search"_s), tr("Search for this"), this, &StreamingSearchView::SearchForThis);
 
     context_menu_->addSeparator();
     context_menu_->addMenu(tr("Group by"))->addActions(group_by_actions_->actions());
@@ -352,6 +361,7 @@ bool StreamingSearchView::ResultsContextMenuEvent(QContextMenuEvent *e) {
   for (QAction *action : std::as_const(context_actions_)) {
     action->setEnabled(enable_context_actions);
   }
+  search_for_this_->setEnabled(ui_->results->selectionModel() && ui_->results->selectionModel()->selectedRows().count() == 1);
 
   context_menu_->popup(e->globalPos());
 
@@ -363,6 +373,7 @@ void StreamingSearchView::timerEvent(QTimerEvent *e) {
 
   QMap<int, DelayedSearch>::const_iterator it = delayed_searches_.constFind(e->timerId());
   if (it != delayed_searches_.constEnd()) {
+    killTimer(e->timerId());  // startTimer() creates a repeating timer; stop it so it doesn't keep firing.
     SearchAsync(it.value().id_, it.value().query_, it.value().type_);
     delayed_searches_.erase(it);
     return;
@@ -389,11 +400,11 @@ void StreamingSearchView::TextEdited(const QString &text) {
 
   search_error_ = false;
   cover_loader_tasks_.clear();
+  shown_song_ids_.clear();
 
   // Add results to the back model, switch models after some delay.
   back_model_->Clear();
   current_model_ = back_model_;
-  current_proxy_ = back_proxy_;
   swap_models_timer_->start();
 
   // Cancel the last search (if any) and start the new one.
@@ -432,38 +443,6 @@ void StreamingSearchView::SwapModels() {
 
 }
 
-QStringList StreamingSearchView::TokenizeQuery(const QString &query) {
-
-  static const QRegularExpression regex_whitespaces(u"\\s+"_s);
-  QStringList tokens = query.split(regex_whitespaces);
-
-  for (QStringList::iterator it = tokens.begin(); it != tokens.end(); ++it) {
-    (*it).remove(u'(');
-    (*it).remove(u')');
-    (*it).remove(u'"');
-
-    const qint64 colon = (*it).indexOf(u':');
-    if (colon != -1) {
-      (*it).remove(0, colon + 1);
-    }
-  }
-
-  return tokens;
-
-}
-
-bool StreamingSearchView::Matches(const QStringList &tokens, const QString &string) {
-
-  for (const QString &token : tokens) {
-    if (!string.contains(token, Qt::CaseInsensitive)) {
-      return false;
-    }
-  }
-
-  return true;
-
-}
-
 int StreamingSearchView::SearchAsync(const QString &query, const StreamingService::SearchType type) {
 
   const int id = searches_next_id_++;
@@ -480,7 +459,7 @@ int StreamingSearchView::SearchAsync(const QString &query, const StreamingServic
 void StreamingSearchView::SearchAsync(const int id, const QString &query, const StreamingService::SearchType type) {
 
   const int service_id = service_->Search(query, type);
-  pending_searches_[service_id] = PendingState(id, TokenizeQuery(query));
+  pending_searches_[service_id] = id;
 
 }
 
@@ -489,28 +468,20 @@ void StreamingSearchView::SearchDone(const int service_id, const SongMap &songs,
   if (!pending_searches_.contains(service_id)) return;
 
   // Map back to the original id.
-  const PendingState state = pending_searches_.take(service_id);
-  const int search_id = state.orig_id_;
+  const int search_id = pending_searches_.take(service_id);
 
   if (songs.isEmpty()) {
     SearchError(search_id, error);
     return;
   }
 
-  ResultList results;
-  results.reserve(songs.count());
-  for (const Song &song : songs) {
-    Result result;
-    result.metadata_ = song;
-    results << result;
+  // Replace preliminary entries with the authoritative metadata returned on completion.
+  if (search_id == last_search_id_) {
+    cover_loader_tasks_.clear();
+    shown_song_ids_.clear();
+    current_model_->Clear();
   }
-
-  // Load cached pixmaps into the results
-  for (StreamingSearchView::ResultList::iterator it = results.begin(); it != results.end(); ++it) {
-    it->pixmap_cache_key_ = PixmapCacheKey(*it);
-  }
-
-  AddResults(search_id, results);
+  AddResults(search_id, search_id == last_search_id_ ? NewResults(songs) : StreamingSearchModel::ResultList());
 
 }
 
@@ -527,14 +498,41 @@ void StreamingSearchView::CancelSearch(const int id) {
 
 }
 
-void StreamingSearchView::AddResults(const int id, const StreamingSearchView::ResultList &results) {
+void StreamingSearchView::SearchSongsAvailable(const int service_id, const SongMap &songs) {
 
-  if (id != last_search_id_ || results.isEmpty()) return;
+  if (!IsCurrentSearch(service_id)) return;
+
+  // Show the songs while the search continues, the status and progress stay until it has finished.
+  const StreamingSearchModel::ResultList results = NewResults(songs);
+  if (!results.isEmpty()) {
+    current_model_->AddResults(results);
+  }
+
+}
+
+StreamingSearchModel::ResultList StreamingSearchView::NewResults(const SongMap &songs) {
+
+  StreamingSearchModel::ResultList results;
+  for (const Song &song : songs) {
+    if (shown_song_ids_.contains(song.song_id())) continue;
+    shown_song_ids_.insert(song.song_id());
+    results << StreamingSearchModel::Result{song, PixmapCacheKey(song)};
+  }
+
+  return results;
+
+}
+
+void StreamingSearchView::AddResults(const int search_id, const StreamingSearchModel::ResultList &results) {
+
+  if (search_id != last_search_id_) return;
 
   ui_->label_status->clear();
   ui_->progressbar->reset();
   ui_->progressbar->hide();
-  current_model_->AddResults(results);
+  if (!results.isEmpty()) {
+    current_model_->AddResults(results);
+  }
 
 }
 
@@ -551,12 +549,16 @@ void StreamingSearchView::SearchError(const int id, const QString &error) {
 
 }
 
+bool StreamingSearchView::IsCurrentSearch(const int service_id) const {
+
+  const QMap<int, int>::const_iterator it = pending_searches_.constFind(service_id);
+  return it != pending_searches_.constEnd() && it.value() == last_search_id_;
+
+}
+
 void StreamingSearchView::UpdateStatus(const int service_id, const QString &text) {
 
-  if (!pending_searches_.contains(service_id)) return;
-  const PendingState state = pending_searches_.value(service_id);
-  const int search_id = state.orig_id_;
-  if (search_id != last_search_id_) return;
+  if (!IsCurrentSearch(service_id)) return;
   ui_->progressbar->show();
   ui_->label_status->setText(text);
 
@@ -564,34 +566,27 @@ void StreamingSearchView::UpdateStatus(const int service_id, const QString &text
 
 void StreamingSearchView::ProgressSetMaximum(const int service_id, const int max) {
 
-  if (!pending_searches_.contains(service_id)) return;
-  const PendingState state = pending_searches_.value(service_id);
-  const int search_id = state.orig_id_;
-  if (search_id != last_search_id_) return;
+  if (!IsCurrentSearch(service_id)) return;
   ui_->progressbar->setMaximum(max);
 
 }
 
 void StreamingSearchView::UpdateProgress(const int service_id, const int progress) {
 
-  if (!pending_searches_.contains(service_id)) return;
-  const PendingState state = pending_searches_.value(service_id);
-  const int search_id = state.orig_id_;
-  if (search_id != last_search_id_) return;
+  if (!IsCurrentSearch(service_id)) return;
   ui_->progressbar->setValue(progress);
 
 }
 
-MimeData *StreamingSearchView::SelectedMimeData() {
+StreamingSearchModel::ResultList StreamingSearchView::SelectedResults() {
 
-  if (!ui_->results->selectionModel()) return nullptr;
+  if (!ui_->results->selectionModel()) return StreamingSearchModel::ResultList();
 
-  // Get all selected model indexes
   QModelIndexList indexes = ui_->results->selectionModel()->selectedRows();
   if (indexes.isEmpty()) {
     // There's nothing selected - take the first thing in the model that isn't a divider.
     for (int i = 0; i < front_proxy_->rowCount(); ++i) {
-      QModelIndex idx = front_proxy_->index(i, 0);
+      const QModelIndex idx = front_proxy_->index(i, 0);
       if (!idx.data(CollectionModel::Role_IsDivider).toBool()) {
         indexes << idx;  // clazy:exclude=reserve-candidates
         ui_->results->setCurrentIndex(idx);
@@ -600,24 +595,36 @@ MimeData *StreamingSearchView::SelectedMimeData() {
     }
   }
 
-  // Still got nothing?  Give up.
-  if (indexes.isEmpty()) {
-    return nullptr;
+  return front_proxy_->GetChildResults(indexes);
+
+}
+
+MimeData *StreamingSearchView::SelectedMimeData() {
+
+  return front_model_->LoadTracks(SelectedResults());
+
+}
+
+SongList StreamingSearchView::SelectedSongs() {
+
+  const StreamingSearchModel::ResultList results = SelectedResults();
+  SongList songs;
+  songs.reserve(results.count());
+  for (const StreamingSearchModel::Result &result : results) {
+    songs << result.metadata_;
   }
 
-  // Get items for these indexes
-  QList<QStandardItem*> items;
-  for (const QModelIndex &idx : std::as_const(indexes)) {
-    items << (front_model_->itemFromIndex(front_proxy_->mapToSource(idx)));  // clazy:exclude=reserve-candidates
-  }
-
-  // Get a MimeData for these items
-  return front_model_->LoadTracks(front_model_->GetChildResults(items));
+  return songs;
 
 }
 
 void StreamingSearchView::AddSelectedToPlaylist() {
-  Q_EMIT AddToPlaylist(SelectedMimeData());
+
+  MimeData *mimedata = SelectedMimeData();
+  if (!mimedata) return;
+
+  Q_EMIT AddToPlaylist(mimedata);
+
 }
 
 void StreamingSearchView::LoadSelected() {
@@ -651,7 +658,14 @@ void StreamingSearchView::OpenSelectedInNewPlaylist() {
 }
 
 void StreamingSearchView::SearchForThis() {
-  StartSearch(ui_->results->selectionModel()->selectedRows().first().data().toString());
+
+  if (!ui_->results->selectionModel()) return;
+
+  const QModelIndexList selected_rows = ui_->results->selectionModel()->selectedRows();
+  if (selected_rows.count() != 1) return;
+
+  StartSearch(selected_rows.first().data().toString());
+
 }
 
 bool StreamingSearchView::SearchFieldHasFocus() const {
@@ -696,6 +710,21 @@ void StreamingSearchView::GroupByClicked(QAction *action) {
 
 void StreamingSearchView::SetGroupBy(const CollectionModel::Grouping g) {
 
+  ApplyGroupBy(g);
+
+  // Save the setting
+  Settings s;
+  s.beginGroup(service_->settings_group());
+  s.setValue(kSearchGroupByVersion, 1);
+  s.setValue(kSearchGroupBy1, static_cast<int>(g.first));
+  s.setValue(kSearchGroupBy2, static_cast<int>(g.second));
+  s.setValue(kSearchGroupBy3, static_cast<int>(g.third));
+  s.endGroup();
+
+}
+
+void StreamingSearchView::ApplyGroupBy(const CollectionModel::Grouping g) {
+
   // Clear requests: changing "group by" on the models will cause all the items to be removed/added again,
   // so all the QModelIndex here will become invalid. New requests will be created for those
   // songs when they will be displayed again anyway (when StreamingSearchItemDelegate::paint will call LazyLoadAlbumCover)
@@ -704,15 +733,6 @@ void StreamingSearchView::SetGroupBy(const CollectionModel::Grouping g) {
   // Update the models
   front_model_->SetGroupBy(g, true);
   back_model_->SetGroupBy(g, false);
-
-  // Save the setting
-  Settings s;
-  s.beginGroup(service_->settings_group());
-  s.setValue("search_group_by_version", 1);
-  s.setValue("search_group_by1", static_cast<int>(g.first));
-  s.setValue("search_group_by2", static_cast<int>(g.second));
-  s.setValue("search_group_by3", static_cast<int>(g.third));
-  s.endGroup();
 
   // Make sure the correct action is checked.
   const QList<QAction*> actions = group_by_actions_->actions();
@@ -751,7 +771,7 @@ void StreamingSearchView::SetSearchType(const StreamingService::SearchType type)
 
   Settings s;
   s.beginGroup(service_->settings_group());
-  s.setValue("type", static_cast<int>(search_type_));
+  s.setValue(kSearchType, static_cast<int>(search_type_));
   s.endGroup();
 
   TextEdited(ui_->search->text());
@@ -760,49 +780,42 @@ void StreamingSearchView::SetSearchType(const StreamingService::SearchType type)
 
 void StreamingSearchView::AddArtists() {
 
-  MimeData *mimedata = SelectedMimeData();
-  if (!mimedata) return;
-  if (const StreamSongMimeData *streaming_song_data = qobject_cast<const StreamSongMimeData*>(mimedata)) {
-    Q_EMIT AddArtistsSignal(streaming_song_data->songs);
-  }
+  const SongList songs = SelectedSongs();
+  if (songs.isEmpty()) return;
+
+  Q_EMIT AddArtistsSignal(songs);
 
 }
 
 void StreamingSearchView::AddAlbums() {
 
-  MimeData *mimedata = SelectedMimeData();
-  if (!mimedata) return;
-  if (const StreamSongMimeData *streaming_song_data = qobject_cast<const StreamSongMimeData*>(mimedata)) {
-    Q_EMIT AddAlbumsSignal(streaming_song_data->songs);
-  }
+  const SongList songs = SelectedSongs();
+  if (songs.isEmpty()) return;
+
+  Q_EMIT AddAlbumsSignal(songs);
 
 }
 
 void StreamingSearchView::AddSongs() {
 
-  MimeData *mimedata = SelectedMimeData();
-  if (!mimedata) return;
-  if (const StreamSongMimeData *streaming_song_data = qobject_cast<const StreamSongMimeData*>(mimedata)) {
-    Q_EMIT AddSongsSignal(streaming_song_data->songs);
-  }
+  const SongList songs = SelectedSongs();
+  if (songs.isEmpty()) return;
+
+  Q_EMIT AddSongsSignal(songs);
 
 }
 
-QString StreamingSearchView::PixmapCacheKey(const StreamingSearchView::Result &result) const {
+QString StreamingSearchView::PixmapCacheKey(const Song &song) const {
 
-  if (result.metadata_.art_automatic_is_valid()) {
-    return Song::TextForSource(service_->source()) + QLatin1Char('/') + result.metadata_.art_automatic().toString();
+  if (song.art_automatic_is_valid()) {
+    return Song::TextForSource(service_->source()) + QLatin1Char('/') + song.art_automatic().toString();
   }
-  if (!result.metadata_.effective_albumartist().isEmpty() && !result.metadata_.album().isEmpty()) {
-    return Song::TextForSource(service_->source()) + QLatin1Char('/') + result.metadata_.effective_albumartist() + QLatin1Char('/') + result.metadata_.album();
+  if (!song.effective_albumartist().isEmpty() && !song.album().isEmpty()) {
+    return Song::TextForSource(service_->source()) + QLatin1Char('/') + song.effective_albumartist() + QLatin1Char('/') + song.album();
   }
 
-  return Song::TextForSource(service_->source()) + QLatin1Char('/') + result.metadata_.url().toString();
+  return Song::TextForSource(service_->source()) + QLatin1Char('/') + song.url().toString();
 
-}
-
-bool StreamingSearchView::FindCachedPixmap(const StreamingSearchView::Result &result, QPixmap *pixmap) const {
-  return QPixmapCache::find(result.pixmap_cache_key_, pixmap);
 }
 
 void StreamingSearchView::LazyLoadAlbumCover(const QModelIndex &proxy_index) {
@@ -845,7 +858,7 @@ void StreamingSearchView::LazyLoadAlbumCover(const QModelIndex &proxy_index) {
   }
 
   // Get the track's Result
-  const StreamingSearchView::Result result = item_song->data(StreamingSearchModel::Role_Result).value<StreamingSearchView::Result>();
+  const StreamingSearchModel::Result result = item_song->data(StreamingSearchModel::Role_Result).value<StreamingSearchModel::Result>();
 
   QPixmap cached_pixmap;
   if (QPixmapCache::find(result.pixmap_cache_key_, &cached_pixmap)) {
@@ -854,8 +867,8 @@ void StreamingSearchView::LazyLoadAlbumCover(const QModelIndex &proxy_index) {
   else {
     AlbumCoverLoaderOptions cover_loader_options(AlbumCoverLoaderOptions::Option::ScaledImage | AlbumCoverLoaderOptions::Option::PadScaledImage);
     cover_loader_options.desired_scaled_size = QSize(kArtHeight, kArtHeight);
-    quint64 loader_id = albumcover_loader_->LoadImageAsync(cover_loader_options, result.metadata_);
-    cover_loader_tasks_[loader_id] = qMakePair(source_index, result.pixmap_cache_key_);
+    const quint64 loader_id = albumcover_loader_->LoadImageAsync(cover_loader_options, result.metadata_);
+    cover_loader_tasks_.insert(loader_id, CoverLoaderTask{QPersistentModelIndex(source_index), result.pixmap_cache_key_});
   }
 
 }
@@ -864,20 +877,19 @@ void StreamingSearchView::AlbumCoverLoaded(const quint64 id, const AlbumCoverLoa
 
   if (!cover_loader_tasks_.contains(id)) return;
 
-  QPair<QModelIndex, QString> cover_loader_task = cover_loader_tasks_.take(id);
-  QModelIndex idx = cover_loader_task.first;
-  QString key = cover_loader_task.second;
+  const CoverLoaderTask cover_loader_task = cover_loader_tasks_.take(id);
 
-  if (albumcover_result.success && !albumcover_result.image_scaled.isNull()) {
-    QPixmap pixmap = QPixmap::fromImage(albumcover_result.image_scaled);
-    if (!pixmap.isNull()) {
-      QPixmapCache::insert(key, pixmap);
-    }
-    if (idx.isValid()) {
-      QStandardItem *item = front_model_->itemFromIndex(idx);
-      if (item) {
-        item->setData(albumcover_result.image_scaled, Qt::DecorationRole);
-      }
+  if (!albumcover_result.success || albumcover_result.image_scaled.isNull()) return;
+
+  const QPixmap pixmap = QPixmap::fromImage(albumcover_result.image_scaled);
+  if (pixmap.isNull()) return;
+
+  QPixmapCache::insert(cover_loader_task.pixmap_cache_key_, pixmap);
+
+  // The persistent index follows the item while results are added, and becomes invalid when the results are cleared.
+  if (cover_loader_task.index_.isValid() && cover_loader_task.index_.model() == front_model_) {
+    if (QStandardItem *item = front_model_->itemFromIndex(cover_loader_task.index_)) {
+      item->setData(pixmap, Qt::DecorationRole);
     }
   }
 

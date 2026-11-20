@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2012, David Sansome <me@davidsansome.com>
- * Copyright 2019-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2019-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -41,6 +41,7 @@
 #include "moodbarpipeline.h"
 
 class QPainter;
+class QEvent;
 class MoodbarLoader;
 class PlaylistView;
 
@@ -51,6 +52,9 @@ class MoodbarItemDelegate : public QItemDelegate {
   explicit MoodbarItemDelegate(const SharedPtr<MoodbarLoader> moodbar_loader, PlaylistView *view, QObject *parent = nullptr);
 
   void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &idx) const override;
+
+ protected:
+  bool eventFilter(QObject *object, QEvent *event) override;
 
  private Q_SLOTS:
   void ReloadSettings();
@@ -79,6 +83,8 @@ class MoodbarItemDelegate : public QItemDelegate {
     QSet<QPersistentModelIndex> indexes_;
 
     State state_;
+    // Set when the style changed while the colors or the image were being rendered with the previous style.
+    bool reload_;
     ColorVector colors_;
     QSize desired_size_;
     QPixmap pixmap_;
@@ -91,6 +97,7 @@ class MoodbarItemDelegate : public QItemDelegate {
   void StartLoadingImage(const QUrl &url, Data *data);
 
   bool RemoveFromCacheIfIndexesInvalid(const QUrl &url, Data *data);
+  void RepaintIndexes(const QUrl &url, Data *data);
 
   void ReloadAllColors();
 
@@ -99,7 +106,6 @@ class MoodbarItemDelegate : public QItemDelegate {
   PlaylistView *playlist_view_;
   QCache<QUrl, Data> data_;
 
-  bool enabled_;
   MoodbarSettings::Style style_;
 };
 

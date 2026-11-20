@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -88,6 +88,7 @@ const QStringList Song::kColumns = QStringList() << u"title"_s
                                                  << u"grouping"_s
                                                  << u"comment"_s
                                                  << u"lyrics"_s
+                                                 << u"synced_lyrics"_s
 
                                                  << u"artist_id"_s
                                                  << u"album_id"_s
@@ -123,6 +124,7 @@ const QStringList Song::kColumns = QStringList() << u"title"_s
 
                                                  << u"art_embedded"_s
                                                  << u"art_automatic"_s
+                                                 << u"art_automatic_mtime"_s
                                                  << u"art_manual"_s
                                                  << u"art_unset"_s
 
@@ -135,6 +137,10 @@ const QStringList Song::kColumns = QStringList() << u"title"_s
                                                  << u"bpm"_s
                                                  << u"mood"_s
                                                  << u"initial_key"_s
+
+                                                 << u"lyrics_storage_type"_s
+                                                 << u"synced_lyrics_storage_type"_s
+                                                 << u"lrc_mtime"_s
 
                                                  << u"acoustid_id"_s
                                                  << u"acoustid_fingerprint"_s
@@ -176,6 +182,7 @@ const QStringList Song::kTextSearchColumns = QStringList()      << u"title"_s
 
 const QStringList Song::kIntSearchColumns = QStringList()       << u"track"_s
                                                                 << u"year"_s
+                                                                << u"originalyear"_s
                                                                 << u"samplerate"_s
                                                                 << u"bitdepth"_s
                                                                 << u"bitrate"_s;
@@ -247,7 +254,8 @@ const QStringList Song::kAcceptedExtensions = QStringList() << u"wav"_s
                                                             << u"ac3"_s
                                                             << u"dts"_s
                                                             << u"spc"_s
-                                                            << u"vgm"_s;
+                                                            << u"vgm"_s
+                                                            << u"tak"_s;
 
 const QStringList Song::kRejectedExtensions = QStringList() << u"tmp"_s
                                                             << u"tar"_s
@@ -260,7 +268,28 @@ const QStringList Song::kRejectedExtensions = QStringList() << u"tmp"_s
                                                             << u"zip"_s
                                                             << u"rar"_s
                                                             << u"wvc"_s
-                                                            << u"zst"_s;
+                                                            << u"zst"_s
+                                                            << u"lrc"_s;
+
+namespace {
+
+// Unknown values are treated as no lyrics stored.
+Song::StorageType StorageTypeFromInt(const int value) {
+
+  switch (value) {
+    case static_cast<int>(Song::StorageType::Database):
+      return Song::StorageType::Database;
+    case static_cast<int>(Song::StorageType::Tag):
+      return Song::StorageType::Tag;
+    case static_cast<int>(Song::StorageType::File):
+      return Song::StorageType::File;
+    default:
+      return Song::StorageType::None;
+  }
+
+}
+
+}  // namespace
 
 struct Song::Private : public QSharedData {
 
@@ -291,6 +320,7 @@ struct Song::Private : public QSharedData {
   QString grouping_;
   QString comment_;
   QString lyrics_;
+  QString synced_lyrics_;
 
   QString artist_id_;
   QString album_id_;
@@ -326,6 +356,7 @@ struct Song::Private : public QSharedData {
 
   bool art_embedded_;           // if the song has embedded album cover art.
   QUrl art_automatic_;          // Guessed by CollectionWatcher.
+  qint64 art_automatic_mtime_;  // Modification time in milliseconds of the automatic album cover file, 0 if there is none.
   QUrl art_manual_;             // Set by the user - should take priority.
   bool art_unset_;              // If the art was unset by the user.
 
@@ -335,6 +366,10 @@ struct Song::Private : public QSharedData {
   float bpm_;
   QString mood_;
   QString initial_key_;
+
+  StorageType lyrics_storage_type_;
+  StorageType synced_lyrics_storage_type_;
+  qint64 lrc_mtime_;  // Modification time in milliseconds of the LRC file with synchronized lyrics next to the media file, 0 if there is none.
 
   QString acoustid_id_;
   QString acoustid_fingerprint_;
@@ -359,6 +394,9 @@ struct Song::Private : public QSharedData {
   bool suspicious_tags_;        // Whether our encoding guesser thinks these tags might be incorrectly encoded.
 
   QUrl stream_url_;             // Temporary stream URL set by the URL handler.
+
+  QString edition_;             // Streaming service release edition/version text, not persisted.
+  QString album_quality_;       // Audio quality the album is available in on the streaming service, for display, not persisted.
 
 };
 
@@ -397,10 +435,16 @@ Song::Private::Private(const Source source)
       compilation_off_(false),
 
       art_embedded_(false),
+      art_automatic_mtime_(0),
       art_unset_(false),
 
       rating_(-1),
       bpm_(-1),
+
+      // Set when lyrics are read from the tags or an LRC file, or saved to the database.
+      lyrics_storage_type_(StorageType::None),
+      synced_lyrics_storage_type_(StorageType::None),
+      lrc_mtime_(0),
 
       id3v2_version_(0),
 
@@ -450,6 +494,7 @@ const QString &Song::performersort() const { return d->performersort_; }
 const QString &Song::grouping() const { return d->grouping_; }
 const QString &Song::comment() const { return d->comment_; }
 const QString &Song::lyrics() const { return d->lyrics_; }
+const QString &Song::synced_lyrics() const { return d->synced_lyrics_; }
 
 QString Song::artist_id() const { return d->artist_id_.isNull() ? ""_L1 : d->artist_id_; }
 QString Song::album_id() const { return d->album_id_.isNull() ? ""_L1 : d->album_id_; }
@@ -457,7 +502,7 @@ QString Song::song_id() const { return d->song_id_.isNull() ? ""_L1 : d->song_id
 
 qint64 Song::beginning_nanosec() const { return d->beginning_; }
 qint64 Song::end_nanosec() const { return d->end_; }
-qint64 Song::length_nanosec() const { return d->end_ - d->beginning_; }
+qint64 Song::length_nanosec() const { return d->end_ < 0 ? -1 : d->end_ - d->beginning_; }
 
 int Song::bitrate() const { return d->bitrate_; }
 int Song::samplerate() const { return d->samplerate_; }
@@ -487,6 +532,7 @@ bool Song::compilation_on() const { return d->compilation_on_; }
 
 bool Song::art_embedded() const { return d->art_embedded_; }
 const QUrl &Song::art_automatic() const { return d->art_automatic_; }
+qint64 Song::art_automatic_mtime() const { return d->art_automatic_mtime_; }
 const QUrl &Song::art_manual() const { return d->art_manual_; }
 bool Song::art_unset() const { return d->art_unset_; }
 
@@ -496,6 +542,10 @@ float Song::rating() const { return d->rating_; }
 float Song::bpm() const { return d->bpm_; }
 const QString &Song::mood() const { return d->mood_; }
 const QString &Song::initial_key() const { return d->initial_key_; }
+
+Song::StorageType Song::lyrics_storage_type() const { return d->lyrics_storage_type_; }
+Song::StorageType Song::synced_lyrics_storage_type() const { return d->synced_lyrics_storage_type_; }
+qint64 Song::lrc_mtime() const { return d->lrc_mtime_; }
 
 const QString &Song::acoustid_id() const { return d->acoustid_id_; }
 const QString &Song::acoustid_fingerprint() const { return d->acoustid_fingerprint_; }
@@ -526,6 +576,7 @@ QString *Song::mutable_performer() { return &d->performer_; }
 QString *Song::mutable_grouping() { return &d->grouping_; }
 QString *Song::mutable_comment() { return &d->comment_; }
 QString *Song::mutable_lyrics() { return &d->lyrics_; }
+QString *Song::mutable_synced_lyrics() { return &d->synced_lyrics_; }
 QString *Song::mutable_acoustid_id() { return &d->acoustid_id_; }
 QString *Song::mutable_acoustid_fingerprint() { return &d->acoustid_fingerprint_; }
 QString *Song::mutable_musicbrainz_album_artist_id() { return &d->musicbrainz_album_artist_id_; }
@@ -538,10 +589,13 @@ QString *Song::mutable_musicbrainz_track_id() { return &d->musicbrainz_track_id_
 QString *Song::mutable_musicbrainz_disc_id() { return &d->musicbrainz_disc_id_; }
 QString *Song::mutable_musicbrainz_release_group_id() { return &d->musicbrainz_release_group_id_; }
 QString *Song::mutable_musicbrainz_work_id() { return &d->musicbrainz_work_id_; }
+QString *Song::mutable_edition() { return &d->edition_; }
 
 bool Song::init_from_file() const { return d->init_from_file_; }
 
 const QUrl &Song::stream_url() const { return d->stream_url_; }
+const QString &Song::edition() const { return d->edition_; }
+const QString &Song::album_quality() const { return d->album_quality_; }
 
 void Song::set_id(const int id) { d->id_ = id; }
 void Song::set_valid(const bool v) { d->valid_ = v; }
@@ -567,6 +621,7 @@ void Song::set_performersort(const QString &v) { d->performersort_ = v; }
 void Song::set_grouping(const QString &v) { d->grouping_ = v; }
 void Song::set_comment(const QString &v) { d->comment_ = v; }
 void Song::set_lyrics(const QString &v) { d->lyrics_ = v; }
+void Song::set_synced_lyrics(const QString &v) { d->synced_lyrics_ = v; }
 
 void Song::set_artist_id(const QString &v) { d->artist_id_ = v; }
 void Song::set_album_id(const QString &v) { d->album_id_ = v; }
@@ -574,7 +629,7 @@ void Song::set_song_id(const QString &v) { d->song_id_ = v; }
 
 void Song::set_beginning_nanosec(const qint64 v) { d->beginning_ = qMax(0LL, v); }
 void Song::set_end_nanosec(const qint64 v) { d->end_ = v; }
-void Song::set_length_nanosec(const qint64 v) { d->end_ = d->beginning_ + v; }
+void Song::set_length_nanosec(const qint64 v) { d->end_ = v < 0 ? -1 : d->beginning_ + v; }
 
 void Song::set_bitrate(const int v) { d->bitrate_ = v; }
 void Song::set_samplerate(const int v) { d->samplerate_ = v; }
@@ -602,7 +657,16 @@ void Song::set_compilation_on(const bool v) { d->compilation_on_ = v; }
 void Song::set_compilation_off(const bool v) { d->compilation_off_ = v; }
 
 void Song::set_art_embedded(const bool v) { d->art_embedded_ = v; }
-void Song::set_art_automatic(const QUrl &v) { d->art_automatic_ = v; }
+void Song::set_art_automatic(const QUrl &v) {
+
+  // The mtime is for the cover file, it does not apply to a different file, the collection watcher sets the new file's mtime.
+  if (v != d->art_automatic_) {
+    d->art_automatic_mtime_ = 0;
+  }
+  d->art_automatic_ = v;
+
+}
+void Song::set_art_automatic_mtime(const qint64 v) { d->art_automatic_mtime_ = v; }
 void Song::set_art_manual(const QUrl &v) { d->art_manual_ = v; }
 void Song::set_art_unset(const bool v) { d->art_unset_ = v; }
 
@@ -612,6 +676,10 @@ void Song::set_rating(const float v) { d->rating_ = v; }
 void Song::set_bpm(const float v) { d->bpm_ = v; }
 void Song::set_mood(const QString &v) { d->mood_ = v; }
 void Song::set_initial_key(const QString &v) { d->initial_key_ = v; }
+
+void Song::set_lyrics_storage_type(const StorageType v) { d->lyrics_storage_type_ = v; }
+void Song::set_synced_lyrics_storage_type(const StorageType v) { d->synced_lyrics_storage_type_ = v; }
+void Song::set_lrc_mtime(const qint64 v) { d->lrc_mtime_ = v; }
 
 void Song::set_acoustid_id(const QString &v) { d->acoustid_id_ = v; }
 void Song::set_acoustid_fingerprint(const QString &v) { d->acoustid_fingerprint_ = v; }
@@ -635,6 +703,8 @@ void Song::set_id3v2_version(const int v) { d->id3v2_version_ = v; }
 void Song::set_init_from_file(const bool v) { d->init_from_file_ = v; }
 
 void Song::set_stream_url(const QUrl &v) { d->stream_url_ = v; }
+void Song::set_edition(const QString &v) { d->edition_ = v; }
+void Song::set_album_quality(const QString &v) { d->album_quality_ = v; }
 
 void Song::set_title(const TagLib::String &v) { d->title_ = TagLibStringToQString(v); }
 void Song::set_titlesort(const TagLib::String &v) { d->titlesort_ = TagLibStringToQString(v); }
@@ -652,6 +722,7 @@ void Song::set_performersort(const TagLib::String &v) { d->performersort_ = TagL
 void Song::set_grouping(const TagLib::String &v) { d->grouping_ = TagLibStringToQString(v); }
 void Song::set_comment(const TagLib::String &v) { d->comment_ = TagLibStringToQString(v); }
 void Song::set_lyrics(const TagLib::String &v) { d->lyrics_ = TagLibStringToQString(v); }
+void Song::set_synced_lyrics(const TagLib::String &v) { d->synced_lyrics_ = TagLibStringToQString(v); }
 void Song::set_artist_id(const TagLib::String &v) { d->artist_id_ = TagLibStringToQString(v); }
 void Song::set_album_id(const TagLib::String &v) { d->album_id_ = TagLibStringToQString(v); }
 void Song::set_song_id(const TagLib::String &v) { d->song_id_ = TagLibStringToQString(v); }
@@ -671,6 +742,7 @@ void Song::set_mood(const TagLib::String &v) { d->mood_ = TagLibStringToQString(
 void Song::set_initial_key(const TagLib::String &v) { d->initial_key_ = TagLibStringToQString(v); }
 
 const QUrl &Song::effective_url() const { return !d->stream_url_.isEmpty() && d->stream_url_.isValid() ? d->stream_url_ : d->url_; }
+QUrl Song::display_url() const { return d->source_ == Source::Subsonic || d->source_ == Source::Plex || d->source_ == Source::Jellyfin ? d->url_ : effective_url(); }
 const QString &Song::effective_titlesort() const { return d->titlesort_.isEmpty() ? d->title_ : d->titlesort_; }
 const QString &Song::effective_albumartist() const { return d->albumartist_.isEmpty() ? d->artist_ : d->albumartist_; }
 const QString &Song::effective_albumartistsort() const { return !d->albumartistsort_.isEmpty() ? d->albumartistsort_ : !d->albumartist_.isEmpty() ? d->albumartist_ : effective_artistsort(); }
@@ -687,11 +759,11 @@ bool Song::is_metadata_good() const { return !d->url_.isEmpty() && !d->artist_.i
 bool Song::is_local_collection_song() const { return d->source_ == Source::Collection; }
 bool Song::is_linked_collection_song() const { return IsLinkedCollectionSource(d->source_); }
 bool Song::is_radio() const { return d->source_ == Source::Stream || d->source_ == Source::SomaFM || d->source_ == Source::RadioParadise || d->source_ == Source::RadioBrowser; }
-bool Song::is_stream_service() const { return d->source_ == Source::Subsonic || d->source_ == Source::Tidal || d->source_ == Source::Qobuz || d->source_ == Source::Spotify; }
+bool Song::is_stream_service() const { return d->source_ == Source::Subsonic || d->source_ == Source::Tidal || d->source_ == Source::Qobuz || d->source_ == Source::Spotify || d->source_ == Source::Plex || d->source_ == Source::Jellyfin; }
 bool Song::is_stream() const { return is_radio() || is_stream_service(); }
 bool Song::is_cdda() const { return d->source_ == Source::CDDA; }
 bool Song::is_compilation() const { return (d->compilation_ || d->compilation_detected_ || d->compilation_on_) && !d->compilation_off_; }
-bool Song::stream_url_can_expire() const { return d->source_ == Source::Tidal || d->source_ == Source::Qobuz; }
+bool Song::stream_url_can_expire() const { return d->source_ == Source::Tidal || d->source_ == Source::Qobuz || d->source_ == Source::Jellyfin; }
 bool Song::is_module_music() const { return d->filetype_ == FileType::MOD || d->filetype_ == FileType::S3M || d->filetype_ == FileType::XM || d->filetype_ == FileType::IT; }
 bool Song::has_cue() const { return !d->cue_path_.isEmpty(); }
 
@@ -702,7 +774,12 @@ bool Song::art_manual_is_valid() const {
   return !d->art_manual_.isEmpty() && d->art_manual_.isValid() && (!d->art_manual_.isLocalFile() || (d->art_manual_.isLocalFile() && QFile::exists(d->art_manual_.toLocalFile())));
 }
 bool Song::has_valid_art() const { return art_embedded() || art_automatic_is_valid() || art_manual_is_valid(); }
-void Song::clear_art_automatic() { d->art_automatic_.clear(); }
+void Song::clear_art_automatic() {
+
+  d->art_automatic_.clear();
+  d->art_automatic_mtime_ = 0;
+
+}
 void Song::clear_art_manual() { d->art_manual_.clear(); }
 
 bool Song::write_tags_supported() const {
@@ -803,6 +880,20 @@ bool Song::comment_supported() const {
 
 bool Song::lyrics_supported() const {
   return additional_tags_supported() || d->filetype_ == FileType::ASF;
+}
+
+bool Song::synced_lyrics_supported() const {
+  return d->filetype_ == FileType::FLAC ||
+         d->filetype_ == FileType::OggFlac ||
+         d->filetype_ == FileType::OggVorbis ||
+         d->filetype_ == FileType::OggOpus ||
+         d->filetype_ == FileType::OggSpeex ||
+         d->filetype_ == FileType::MPEG ||
+         d->filetype_ == FileType::MPC ||
+         d->filetype_ == FileType::APE ||
+         d->filetype_ == FileType::WavPack ||
+         d->filetype_ == FileType::WAV ||
+         d->filetype_ == FileType::AIFF;
 }
 
 bool Song::albumartistsort_supported() const {
@@ -968,7 +1059,6 @@ bool Song::IsFileInfoEqual(const Song &other) const {
          d->basefilename_ == other.d->basefilename_ &&
          d->filetype_ == other.d->filetype_ &&
          d->filesize_ == other.d->filesize_ &&
-         d->mtime_ == other.d->mtime_ &&
          d->ctime_ == other.d->ctime_ &&
          d->mtime_ == other.d->mtime_ &&
          d->stream_url_ == other.d->stream_url_;
@@ -998,6 +1088,7 @@ bool Song::IsMetadataEqual(const Song &other) const {
          d->grouping_ == other.d->grouping_ &&
          d->comment_ == other.d->comment_ &&
          d->lyrics_ == other.d->lyrics_ &&
+         d->synced_lyrics_ == other.d->synced_lyrics_ &&
          d->artist_id_ == other.d->artist_id_ &&
          d->album_id_ == other.d->album_id_ &&
          d->song_id_ == other.d->song_id_ &&
@@ -1064,8 +1155,18 @@ bool Song::IsArtEqual(const Song &other) const {
 
   return d->art_embedded_ == other.d->art_embedded_ &&
          d->art_automatic_ == other.d->art_automatic_ &&
+         d->art_automatic_mtime_ == other.d->art_automatic_mtime_ &&
          d->art_manual_ == other.d->art_manual_ &&
          d->art_unset_ == other.d->art_unset_;
+
+}
+
+bool Song::IsLyricsStorageEqual(const Song &other) const {
+
+  // Where the lyrics are stored, this is not tag metadata, so it is not part of IsMetadataEqual().
+  return d->lyrics_storage_type_ == other.d->lyrics_storage_type_ &&
+         d->synced_lyrics_storage_type_ == other.d->synced_lyrics_storage_type_ &&
+         d->lrc_mtime_ == other.d->lrc_mtime_;
 
 }
 
@@ -1103,6 +1204,7 @@ bool Song::IsEqual(const Song &other) const {
   return IsFileInfoEqual(other) &&
          IsSettingsEqual(other) &&
          IsAllMetadataEqual(other) &&
+         IsLyricsStorageEqual(other) &&
          IsFingerprintEqual(other) &&
          IsCompilationEqual(other);
 
@@ -1135,9 +1237,11 @@ Song::Source Song::SourceFromURL(const QUrl &url) {
   if (url.isLocalFile()) return Source::LocalFile;
   if (url.scheme() == u"cdda"_s) return Source::CDDA;
   if (url.scheme() == u"subsonic"_s) return Source::Subsonic;
+  if (url.scheme() == u"plex"_s) return Source::Plex;
   if (url.scheme() == u"tidal"_s) return Source::Tidal;
   if (url.scheme() == u"spotify"_s) return Source::Spotify;
   if (url.scheme() == u"qobuz"_s) return Source::Qobuz;
+  if (url.scheme() == u"jellyfin"_s) return Source::Jellyfin;
   if (url.scheme() == u"http"_s || url.scheme() == u"https"_s || url.scheme() == u"rtsp"_s) {
     if (url.host().endsWith("tidal.com"_L1, Qt::CaseInsensitive)) { return Source::Tidal; }
     if (url.host().endsWith("spotify.com"_L1, Qt::CaseInsensitive)) { return Source::Spotify; }
@@ -1159,9 +1263,11 @@ QString Song::TextForSource(const Source source) {
     case Source::Device:        return u"device"_s;
     case Source::Stream:        return u"stream"_s;
     case Source::Subsonic:      return u"subsonic"_s;
+    case Source::Plex:          return u"plex"_s;
     case Source::Tidal:         return u"tidal"_s;
     case Source::Spotify:       return u"spotify"_s;
     case Source::Qobuz:         return u"qobuz"_s;
+    case Source::Jellyfin:      return u"jellyfin"_s;
     case Source::SomaFM:        return u"somafm"_s;
     case Source::RadioParadise: return u"radioparadise"_s;
     case Source::RadioBrowser:  return u"radiobrowser"_s;
@@ -1180,9 +1286,11 @@ QString Song::DescriptionForSource(const Source source) {
     case Source::Device:        return u"Device"_s;
     case Source::Stream:        return u"Stream"_s;
     case Source::Subsonic:      return u"Subsonic"_s;
+    case Source::Plex:          return u"Plex"_s;
     case Source::Tidal:         return u"Tidal"_s;
     case Source::Spotify:       return u"Spotify"_s;
     case Source::Qobuz:         return u"Qobuz"_s;
+    case Source::Jellyfin:      return u"Jellyfin"_s;
     case Source::SomaFM:        return u"SomaFM"_s;
     case Source::RadioParadise: return u"Radio Paradise"_s;
     case Source::RadioBrowser:  return u"Radio Browser"_s;
@@ -1200,9 +1308,11 @@ Song::Source Song::SourceFromText(const QString &source) {
   if (source.compare("device"_L1, Qt::CaseInsensitive) == 0) return Source::Device;
   if (source.compare("stream"_L1, Qt::CaseInsensitive) == 0) return Source::Stream;
   if (source.compare("subsonic"_L1, Qt::CaseInsensitive) == 0) return Source::Subsonic;
+  if (source.compare("plex"_L1, Qt::CaseInsensitive) == 0) return Source::Plex;
   if (source.compare("tidal"_L1, Qt::CaseInsensitive) == 0) return Source::Tidal;
   if (source.compare("spotify"_L1, Qt::CaseInsensitive) == 0) return Source::Spotify;
   if (source.compare("qobuz"_L1, Qt::CaseInsensitive) == 0) return Source::Qobuz;
+  if (source.compare("jellyfin"_L1, Qt::CaseInsensitive) == 0) return Source::Jellyfin;
   if (source.compare("somafm"_L1, Qt::CaseInsensitive) == 0) return Source::SomaFM;
   if (source.compare("radioparadise"_L1, Qt::CaseInsensitive) == 0) return Source::RadioParadise;
   if (source.compare("radiobrowser"_L1, Qt::CaseInsensitive) == 0) return Source::RadioBrowser;
@@ -1219,9 +1329,11 @@ QIcon Song::IconForSource(const Source source) {
     case Source::Device:        return IconLoader::Load(u"device"_s);
     case Source::Stream:        return IconLoader::Load(u"applications-internet"_s);
     case Source::Subsonic:      return IconLoader::Load(u"subsonic"_s);
+    case Source::Plex:          return IconLoader::Load(u"plex"_s);
     case Source::Tidal:         return IconLoader::Load(u"tidal"_s);
     case Source::Spotify:       return IconLoader::Load(u"spotify"_s);
     case Source::Qobuz:         return IconLoader::Load(u"qobuz"_s);
+    case Source::Jellyfin:      return IconLoader::Load(u"jellyfin"_s);
     case Source::SomaFM:        return IconLoader::Load(u"somafm"_s);
     case Source::RadioParadise: return IconLoader::Load(u"radioparadise"_s);
     case Source::RadioBrowser:  return IconLoader::Load(u"radiobrowser"_s);
@@ -1435,7 +1547,7 @@ Song::FileType Song::FiletypeByDescription(const QString &text) {
   if (text.compare("audio/x-dsd"_L1, Qt::CaseInsensitive) == 0) return FileType::DSDIFF;
   if (text.compare("audio/x-ffmpeg-parsed-ape"_L1, Qt::CaseInsensitive) == 0) return FileType::APE;
   if (text.compare("Module Music Format (MOD)"_L1, Qt::CaseInsensitive) == 0) return FileType::MOD;
-  if (text.compare("Module Music Format (MOD)"_L1, Qt::CaseInsensitive) == 0) return FileType::S3M;
+  if (text.compare("Module Music Format (S3M)"_L1, Qt::CaseInsensitive) == 0) return FileType::S3M;
   if (text.compare("SNES SPC700"_L1, Qt::CaseInsensitive) == 0) return FileType::SPC;
   if (text.compare("VGM"_L1, Qt::CaseInsensitive) == 0) return FileType::VGM;
   if (text.compare("Apple Lossless Audio Codec (ALAC)"_L1, Qt::CaseInsensitive) == 0) return FileType::ALAC;
@@ -1444,31 +1556,60 @@ Song::FileType Song::FiletypeByDescription(const QString &text) {
 
 }
 
+QStringList Song::ExtensionsForFiletype(const FileType filetype) {
+
+  switch (filetype) {
+    case FileType::WAV:         return QStringList() << u"wav"_s << u"wave"_s;
+    case FileType::FLAC:        return QStringList() << u"flac"_s;
+    case FileType::WavPack:     return QStringList() << u"wavpack"_s << u"wv"_s;
+    case FileType::OggOpus:     return QStringList() << u"opus"_s;
+    case FileType::OggSpeex:    return QStringList() << u"speex"_s << u"spx"_s;
+    case FileType::MPEG:        return QStringList() << u"mp2"_s << u"mp3"_s;
+    case FileType::MP4:         return QStringList() << u"mp4"_s << u"m4a"_s << u"aac"_s;
+    case FileType::ASF:         return QStringList() << u"asf"_s << u"wma"_s;
+    case FileType::AIFF:        return QStringList() << u"aiff"_s << u"aif"_s << u"aifc"_s;
+    case FileType::MPC:         return QStringList() << u"mpc"_s << u"mp+"_s << u"mpp"_s;
+    case FileType::DSF:         return QStringList() << u"dsf"_s;
+    case FileType::DSDIFF:      return QStringList() << u"dsd"_s << u"dff"_s;
+    case FileType::APE:         return QStringList() << u"ape"_s;
+    case FileType::MOD:         return QStringList() << u"mod"_s << u"module"_s << u"nst"_s << u"wow"_s;
+    case FileType::S3M:         return QStringList() << u"s3m"_s;
+    case FileType::XM:          return QStringList() << u"xm"_s;
+    case FileType::IT:          return QStringList() << u"it"_s;
+    case FileType::SPC:         return QStringList() << u"spc"_s;
+    case FileType::VGM:         return QStringList() << u"vgm"_s;
+    default:                    return QStringList();
+  }
+
+}
+
 Song::FileType Song::FiletypeByExtension(const QString &ext) {
 
-  if (ext.compare("wav"_L1, Qt::CaseInsensitive) == 0 || ext.compare("wave"_L1, Qt::CaseInsensitive) == 0) return FileType::WAV;
-  if (ext.compare("flac"_L1, Qt::CaseInsensitive) == 0) return FileType::FLAC;
-  if (ext.compare("wavpack"_L1, Qt::CaseInsensitive) == 0 || ext.compare("wv"_L1, Qt::CaseInsensitive) == 0) return FileType::WavPack;
-  if (ext.compare("opus"_L1, Qt::CaseInsensitive) == 0) return FileType::OggOpus;
-  if (ext.compare("speex"_L1, Qt::CaseInsensitive) == 0 || ext.compare("spx"_L1, Qt::CaseInsensitive) == 0) return FileType::OggSpeex;
-  if (ext.compare("mp2"_L1, Qt::CaseInsensitive) == 0) return FileType::MPEG;
-  if (ext.compare("mp3"_L1, Qt::CaseInsensitive) == 0) return FileType::MPEG;
-  if (ext.compare("mp4"_L1, Qt::CaseInsensitive) == 0 || ext.compare("m4a"_L1, Qt::CaseInsensitive) == 0 || ext.compare("aac"_L1, Qt::CaseInsensitive) == 0) return FileType::MP4;
-  if (ext.compare("asf"_L1, Qt::CaseInsensitive) == 0 || ext.compare("wma"_L1, Qt::CaseInsensitive) == 0) return FileType::ASF;
-  if (ext.compare("aiff"_L1, Qt::CaseInsensitive) == 0 || ext.compare("aif"_L1, Qt::CaseInsensitive) == 0 || ext.compare("aifc"_L1, Qt::CaseInsensitive) == 0) return FileType::AIFF;
-  if (ext.compare("mpc"_L1, Qt::CaseInsensitive) == 0 || ext.compare("mp+"_L1, Qt::CaseInsensitive) == 0 || ext.compare("mpp"_L1, Qt::CaseInsensitive) == 0) return FileType::MPC;
-  if (ext.compare("dsf"_L1, Qt::CaseInsensitive) == 0) return FileType::DSF;
-  if (ext.compare("dsd"_L1, Qt::CaseInsensitive) == 0 || ext.compare("dff"_L1, Qt::CaseInsensitive) == 0) return FileType::DSDIFF;
-  if (ext.compare("ape"_L1, Qt::CaseInsensitive) == 0) return FileType::APE;
-  if (ext.compare("mod"_L1, Qt::CaseInsensitive) == 0 ||
-      ext.compare("module"_L1, Qt::CaseInsensitive) == 0 ||
-      ext.compare("nst"_L1, Qt::CaseInsensitive) == 0 ||
-      ext.compare("wow"_L1, Qt::CaseInsensitive) == 0) return FileType::MOD;
-  if (ext.compare("s3m"_L1, Qt::CaseInsensitive) == 0) return FileType::S3M;
-  if (ext.compare("xm"_L1, Qt::CaseInsensitive) == 0) return FileType::XM;
-  if (ext.compare("it"_L1, Qt::CaseInsensitive) == 0) return FileType::IT;
-  if (ext.compare("spc"_L1, Qt::CaseInsensitive) == 0) return FileType::SPC;
-  if (ext.compare("vgm"_L1, Qt::CaseInsensitive) == 0) return FileType::VGM;
+  static const QList<FileType> kFiletypesWithExtensions = QList<FileType>() << FileType::WAV
+                                                                            << FileType::FLAC
+                                                                            << FileType::WavPack
+                                                                            << FileType::OggOpus
+                                                                            << FileType::OggSpeex
+                                                                            << FileType::MPEG
+                                                                            << FileType::MP4
+                                                                            << FileType::ASF
+                                                                            << FileType::AIFF
+                                                                            << FileType::MPC
+                                                                            << FileType::DSF
+                                                                            << FileType::DSDIFF
+                                                                            << FileType::APE
+                                                                            << FileType::MOD
+                                                                            << FileType::S3M
+                                                                            << FileType::XM
+                                                                            << FileType::IT
+                                                                            << FileType::SPC
+                                                                            << FileType::VGM;
+
+  for (const FileType filetype : kFiletypesWithExtensions) {
+    if (ExtensionsForFiletype(filetype).contains(ext, Qt::CaseInsensitive)) {
+      return filetype;
+    }
+  }
 
   return FileType::Unknown;
 
@@ -1487,12 +1628,16 @@ QString Song::ImageCacheDir(const Source source) {
       return StandardPaths::WritableLocation(StandardPaths::StandardLocation::AppLocalDataLocation) + u"/collectionalbumcovers"_s;
     case Source::Subsonic:
       return StandardPaths::WritableLocation(StandardPaths::StandardLocation::AppLocalDataLocation) + u"/subsonicalbumcovers"_s;
+    case Source::Plex:
+      return StandardPaths::WritableLocation(StandardPaths::StandardLocation::AppLocalDataLocation) + u"/plexalbumcovers"_s;
     case Source::Tidal:
       return StandardPaths::WritableLocation(StandardPaths::StandardLocation::AppLocalDataLocation) + u"/tidalalbumcovers"_s;
     case Source::Spotify:
       return StandardPaths::WritableLocation(StandardPaths::StandardLocation::AppLocalDataLocation) + u"/spotifyalbumcovers"_s;
     case Source::Qobuz:
       return StandardPaths::WritableLocation(StandardPaths::StandardLocation::AppLocalDataLocation) + u"/qobuzalbumcovers"_s;
+    case Source::Jellyfin:
+      return StandardPaths::WritableLocation(StandardPaths::StandardLocation::AppLocalDataLocation) + u"/jellyfinalbumcovers"_s;
     case Source::Device:
       return StandardPaths::WritableLocation(StandardPaths::StandardLocation::AppLocalDataLocation) + u"/devicealbumcovers"_s;
     case Source::LocalFile:
@@ -1509,7 +1654,7 @@ QString Song::ImageCacheDir(const Source source) {
 
 }
 
-int Song::CompareSongsName(const Song &song1, const Song &song2) {
+bool Song::CompareSongsName(const Song &song1, const Song &song2) {
   return song1.PrettyTitleWithArtist().localeAwareCompare(song2.PrettyTitleWithArtist()) < 0;
 }
 
@@ -1570,6 +1715,7 @@ void Song::InitFromQuery(const QSqlRecord &r, const bool reliable_metadata, cons
   d->grouping_ = SqlHelper::ValueToString(r, ColumnIndex(u"grouping"_s) + col);
   d->comment_ = SqlHelper::ValueToString(r, ColumnIndex(u"comment"_s) + col);
   d->lyrics_ = SqlHelper::ValueToString(r, ColumnIndex(u"lyrics"_s) + col);
+  d->synced_lyrics_ = SqlHelper::ValueToString(r, ColumnIndex(u"synced_lyrics"_s) + col);
   d->artist_id_ = SqlHelper::ValueToString(r, ColumnIndex(u"artist_id"_s) + col);
   d->album_id_ = SqlHelper::ValueToString(r, ColumnIndex(u"album_id"_s) + col);
   d->song_id_ = SqlHelper::ValueToString(r, ColumnIndex(u"song_id"_s) + col);
@@ -1604,6 +1750,7 @@ void Song::InitFromQuery(const QSqlRecord &r, const bool reliable_metadata, cons
 
   d->art_embedded_ = SqlHelper::ValueToBool(r, ColumnIndex(u"art_embedded"_s) + col);
   d->art_automatic_ = QUrl::fromEncoded(SqlHelper::ValueToString(r, ColumnIndex(u"art_automatic"_s) + col).toUtf8());
+  d->art_automatic_mtime_ = SqlHelper::ValueToLongLong(r, ColumnIndex(u"art_automatic_mtime"_s) + col);
   d->art_manual_ = QUrl::fromEncoded(SqlHelper::ValueToString(r, ColumnIndex(u"art_manual"_s) + col).toUtf8());
   d->art_unset_ = SqlHelper::ValueToBool(r, ColumnIndex(u"art_unset"_s) + col);
 
@@ -1613,6 +1760,10 @@ void Song::InitFromQuery(const QSqlRecord &r, const bool reliable_metadata, cons
   d->bpm_ = SqlHelper::ValueToFloat(r, ColumnIndex(u"bpm"_s) + col);
   d->mood_ = SqlHelper::ValueToString(r, ColumnIndex(u"mood"_s) + col);
   d->initial_key_ = SqlHelper::ValueToString(r, ColumnIndex(u"initial_key"_s) + col);
+
+  d->lyrics_storage_type_ = StorageTypeFromInt(SqlHelper::ValueToInt(r, ColumnIndex(u"lyrics_storage_type"_s) + col));
+  d->synced_lyrics_storage_type_ = StorageTypeFromInt(SqlHelper::ValueToInt(r, ColumnIndex(u"synced_lyrics_storage_type"_s) + col));
+  d->lrc_mtime_ = SqlHelper::ValueToLongLong(r, ColumnIndex(u"lrc_mtime"_s) + col);
 
   d->acoustid_id_ = SqlHelper::ValueToString(r, ColumnIndex(u"acoustid_id"_s) + col);
   d->acoustid_fingerprint_ = SqlHelper::ValueToString(r, ColumnIndex(u"acoustid_fingerprint"_s) + col);
@@ -1910,6 +2061,7 @@ void Song::BindToQuery(SqlQuery *query) const {
   query->BindStringValue(u":grouping"_s, d->grouping_);
   query->BindStringValue(u":comment"_s, d->comment_);
   query->BindStringValue(u":lyrics"_s, d->lyrics_);
+  query->BindStringValue(u":synced_lyrics"_s, d->synced_lyrics_);
 
   query->BindStringValue(u":artist_id"_s, d->artist_id_);
   query->BindStringValue(u":album_id"_s, d->album_id_);
@@ -1945,6 +2097,7 @@ void Song::BindToQuery(SqlQuery *query) const {
 
   query->BindBoolValue(u":art_embedded"_s, d->art_embedded_);
   query->BindUrlValue(u":art_automatic"_s, d->art_automatic_);
+  query->BindLongLongValueOrZero(u":art_automatic_mtime"_s, d->art_automatic_mtime_);
   query->BindUrlValue(u":art_manual"_s, d->art_manual_);
   query->BindBoolValue(u":art_unset"_s, d->art_unset_);
 
@@ -1957,6 +2110,10 @@ void Song::BindToQuery(SqlQuery *query) const {
   query->BindFloatValue(u":bpm"_s, d->bpm_);
   query->BindStringValue(u":mood"_s, d->mood_);
   query->BindStringValue(u":initial_key"_s, d->initial_key_);
+
+  query->BindValue(u":lyrics_storage_type"_s, static_cast<int>(d->lyrics_storage_type_));
+  query->BindValue(u":synced_lyrics_storage_type"_s, static_cast<int>(d->synced_lyrics_storage_type_));
+  query->BindLongLongValueOrZero(u":lrc_mtime"_s, d->lrc_mtime_);
 
   query->BindStringValue(u":acoustid_id"_s, d->acoustid_id_);
   query->BindStringValue(u":acoustid_fingerprint"_s, d->acoustid_fingerprint_);
@@ -1980,11 +2137,11 @@ void Song::BindToQuery(SqlQuery *query) const {
 #ifdef HAVE_MPRIS2
 void Song::ToXesam(QVariantMap *map) const {
 
-  using mpris::AddMetadata;
-  using mpris::AddMetadataAsList;
-  using mpris::AsMPRISDateTimeType;
+  using MPRIS2Common::AddMetadata;
+  using MPRIS2Common::AddMetadataAsList;
+  using MPRIS2Common::AsMPRISDateTimeType;
 
-  AddMetadata(u"xesam:url"_s, effective_url().toString(), map);
+  AddMetadata(u"xesam:url"_s, display_url().toString(), map);
   AddMetadata(u"xesam:title"_s, PrettyTitle(), map);
   AddMetadataAsList(u"xesam:artist"_s, artist(), map);
   AddMetadata(u"xesam:album"_s, album(), map);
@@ -2014,15 +2171,15 @@ bool Song::MergeFromEngineMetadata(const EngineMetadata &engine_metadata) {
 
   if (d->init_from_file_ || is_local_collection_song() || d->url_.isLocalFile()) {
     // This Song was already loaded using TagLib. Our tags are probably better than the engine's.
-    if (title() != engine_metadata.title && title().isEmpty() && !engine_metadata.title.isEmpty()) {
+    if (title().isEmpty() && !engine_metadata.title.isEmpty()) {
       set_title(engine_metadata.title);
       minor = false;
     }
-    if (artist() != engine_metadata.artist && artist().isEmpty() && !engine_metadata.artist.isEmpty()) {
+    if (artist().isEmpty() && !engine_metadata.artist.isEmpty()) {
       set_artist(engine_metadata.artist);
       minor = false;
     }
-    if (album() != engine_metadata.album && album().isEmpty() && !engine_metadata.album.isEmpty()) {
+    if (album().isEmpty() && !engine_metadata.album.isEmpty()) {
       set_album(engine_metadata.album);
       minor = false;
     }
@@ -2031,15 +2188,16 @@ bool Song::MergeFromEngineMetadata(const EngineMetadata &engine_metadata) {
     if (lyrics().isEmpty() && !engine_metadata.lyrics.isEmpty()) set_lyrics(engine_metadata.lyrics);
   }
   else {
-    if (title() != engine_metadata.title && !engine_metadata.title.isEmpty()) {
+    const bool isradio = is_radio();
+    if ((isradio || !engine_metadata.title.isEmpty()) && title() != engine_metadata.title) {
       set_title(engine_metadata.title);
       minor = false;
     }
-    if (artist() != engine_metadata.artist && !engine_metadata.artist.isEmpty()) {
+    if ((isradio || !engine_metadata.artist.isEmpty()) && artist() != engine_metadata.artist) {
       set_artist(engine_metadata.artist);
       minor = false;
     }
-    if (album() != engine_metadata.album && !engine_metadata.album.isEmpty()) {
+    if ((isradio || !engine_metadata.album.isEmpty()) && album() != engine_metadata.album) {
       set_album(engine_metadata.album);
       minor = false;
     }
@@ -2076,6 +2234,90 @@ void Song::MergeUserSetData(const Song &other, const bool merge_playcount, const
   set_art_unset(other.art_unset());
   set_compilation_on(other.compilation_on());
   set_compilation_off(other.compilation_off());
+
+}
+
+void Song::MergeUserSetDataChangedSince(const Song &previous_song, const Song &current_song) {
+
+  // The play statistics are changed independently, for example a skip only changes the skip count, so each one is copied when it was changed.
+  // A play count which wasn't changed keeps the play count of this song, which can be read from the file, like when the change was made before the song was read.
+  // For example, after the play statistics were reset, the play count is 0, so the play count read from the file is used, both when the reset was made before and while the song was read.
+  if (current_song.playcount() != previous_song.playcount()) {
+    set_playcount(current_song.playcount());
+  }
+  if (current_song.skipcount() != previous_song.skipcount()) {
+    set_skipcount(current_song.skipcount());
+  }
+  if (current_song.lastplayed() != previous_song.lastplayed()) {
+    set_lastplayed(current_song.lastplayed());
+  }
+
+  if (current_song.rating() != previous_song.rating()) {
+    set_rating(current_song.rating());
+  }
+
+  if (current_song.art_manual() != previous_song.art_manual() || current_song.art_unset() != previous_song.art_unset()) {
+    set_art_manual(current_song.art_manual());
+    set_art_unset(current_song.art_unset());
+  }
+
+  if (current_song.compilation_on() != previous_song.compilation_on() || current_song.compilation_off() != previous_song.compilation_off()) {
+    set_compilation_on(current_song.compilation_on());
+    set_compilation_off(current_song.compilation_off());
+  }
+
+  if (current_song.lyrics() != previous_song.lyrics() || current_song.lyrics_storage_type() != previous_song.lyrics_storage_type()) {
+    set_lyrics(current_song.lyrics());
+    set_lyrics_storage_type(current_song.lyrics_storage_type());
+  }
+
+  // Synchronized lyrics saved to an LRC file are saved with the LRC file's mtime, which is copied too, otherwise the LRC file looks changed to the next scan.
+  if (current_song.synced_lyrics() != previous_song.synced_lyrics() || current_song.synced_lyrics_storage_type() != previous_song.synced_lyrics_storage_type() || current_song.lrc_mtime() != previous_song.lrc_mtime()) {
+    set_synced_lyrics(current_song.synced_lyrics());
+    set_synced_lyrics_storage_type(current_song.synced_lyrics_storage_type());
+    set_lrc_mtime(current_song.lrc_mtime());
+  }
+
+}
+
+Song Song::SongWithEditedFields(const Song &original_song, const Song &edited_song, Song song) {
+
+  if (edited_song.title() != original_song.title()) song.set_title(edited_song.title());
+  if (edited_song.titlesort() != original_song.titlesort()) song.set_titlesort(edited_song.titlesort());
+  if (edited_song.artist() != original_song.artist()) song.set_artist(edited_song.artist());
+  if (edited_song.artistsort() != original_song.artistsort()) song.set_artistsort(edited_song.artistsort());
+  if (edited_song.album() != original_song.album()) song.set_album(edited_song.album());
+  if (edited_song.albumsort() != original_song.albumsort()) song.set_albumsort(edited_song.albumsort());
+  if (edited_song.albumartist() != original_song.albumartist()) song.set_albumartist(edited_song.albumartist());
+  if (edited_song.albumartistsort() != original_song.albumartistsort()) song.set_albumartistsort(edited_song.albumartistsort());
+  if (edited_song.composer() != original_song.composer()) song.set_composer(edited_song.composer());
+  if (edited_song.composersort() != original_song.composersort()) song.set_composersort(edited_song.composersort());
+  if (edited_song.performer() != original_song.performer()) song.set_performer(edited_song.performer());
+  if (edited_song.performersort() != original_song.performersort()) song.set_performersort(edited_song.performersort());
+  if (edited_song.grouping() != original_song.grouping()) song.set_grouping(edited_song.grouping());
+  if (edited_song.genre() != original_song.genre()) song.set_genre(edited_song.genre());
+  if (edited_song.comment() != original_song.comment()) song.set_comment(edited_song.comment());
+  if (edited_song.lyrics() != original_song.lyrics()) song.set_lyrics(edited_song.lyrics());
+  if (edited_song.synced_lyrics() != original_song.synced_lyrics()) song.set_synced_lyrics(edited_song.synced_lyrics());
+  if (edited_song.lyrics_storage_type() != original_song.lyrics_storage_type()) song.set_lyrics_storage_type(edited_song.lyrics_storage_type());
+  if (edited_song.synced_lyrics_storage_type() != original_song.synced_lyrics_storage_type()) song.set_synced_lyrics_storage_type(edited_song.synced_lyrics_storage_type());
+  if (edited_song.track() != original_song.track()) song.set_track(edited_song.track());
+  if (edited_song.disc() != original_song.disc()) song.set_disc(edited_song.disc());
+  if (edited_song.year() != original_song.year()) song.set_year(edited_song.year());
+  if (edited_song.compilation() != original_song.compilation()) song.set_compilation(edited_song.compilation());
+  if (edited_song.rating() != original_song.rating()) song.set_rating(edited_song.rating());
+  // The play statistics are reset together, so they are all copied when one of them was changed.
+  if (edited_song.playcount() != original_song.playcount() || edited_song.skipcount() != original_song.skipcount() || edited_song.lastplayed() != original_song.lastplayed()) {
+    song.set_playcount(edited_song.playcount());
+    song.set_skipcount(edited_song.skipcount());
+    song.set_lastplayed(edited_song.lastplayed());
+  }
+  if (edited_song.art_embedded() != original_song.art_embedded()) song.set_art_embedded(edited_song.art_embedded());
+  if (edited_song.art_automatic() != original_song.art_automatic()) song.set_art_automatic(edited_song.art_automatic());
+  if (edited_song.art_manual() != original_song.art_manual()) song.set_art_manual(edited_song.art_manual());
+  if (edited_song.art_unset() != original_song.art_unset()) song.set_art_unset(edited_song.art_unset());
+
+  return song;
 
 }
 
@@ -2183,13 +2425,11 @@ QString Song::GetNameForNewPlaylist(const SongList &songs) {
     result = QObject::tr("Various artists");
   }
   else {
-    QStringList artist_names = artists.values();
-    result = artist_names.first();
+    result = *artists.cbegin();
   }
 
   if (!various_artists && albums.size() == 1) {
-    QStringList album_names = albums.values();
-    result += " - "_L1 + album_names.first();
+    result += " - "_L1 + *albums.cbegin();
   }
 
   return result;

@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -28,7 +28,10 @@
 #include <QStyleOption>
 #include <QStyleOptionViewItem>
 #include <QAbstractItemModel>
+#include <QPersistentModelIndex>
+#include <QList>
 #include <QString>
+#include <QStringList>
 
 #include "includes/scoped_ptr.h"
 #include "includes/shared_ptr.h"
@@ -51,6 +54,7 @@ class DeviceProperties;
 class CollectionDirectoryModel;
 class MergedProxyModel;
 class OrganizeDialog;
+class MusicStorage;
 
 class DeviceItemDelegate : public CollectionItemDelegate {
   Q_OBJECT
@@ -69,6 +73,15 @@ class DeviceView : public AutoExpandingTreeView {
  public:
   explicit DeviceView(QWidget *parent = nullptr);
   ~DeviceView() override;
+
+  struct StorageSongs {
+    SharedPtr<MusicStorage> storage;
+    SongList songs;
+  };
+  using StorageSongsList = QList<StorageSongs>;
+
+  // Adds the songs to the songs of the storage in the list, there's one entry for each storage.
+  static void AddStorageSongs(StorageSongsList *storage_songs_list, const SharedPtr<MusicStorage> &storage, const SongList &songs);
 
   void Init(const SharedPtr<TaskManager> task_manager,
             const SharedPtr<TagReaderClient> tagreader_client,
@@ -99,13 +112,14 @@ class DeviceView : public AutoExpandingTreeView {
   void DeviceConnected(const QModelIndex &idx);
   void DeviceDisconnected(const QModelIndex &idx);
 
-  void DeleteFinished(const SongList &songs_with_errors);
+  void DeleteFinished(const SongList &songs_with_errors, const QStringList &log);
 
  private:
   QModelIndex MapToDevice(const QModelIndex &merged_model_index) const;
   QModelIndex MapToCollection(const QModelIndex &merged_model_index) const;
   QModelIndex FindParentDevice(const QModelIndex &merged_model_index) const;
   SongList GetSelectedSongs() const;
+  StorageSongsList GetSelectedSongsByStorage() const;
 
  private:
   SharedPtr<TaskManager> task_manager_;
@@ -129,7 +143,7 @@ class DeviceView : public AutoExpandingTreeView {
   QAction *organize_action_;
   QAction *delete_action_;
 
-  QModelIndex menu_index_;
+  QPersistentModelIndex menu_index_;
 };
 
 #endif  // DEVICEVIEW_H

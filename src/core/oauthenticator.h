@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2022-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2022-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -49,16 +49,23 @@ class OAuthenticator : public QObject {
     Client_Credentials
   };
 
+  enum class PortType {
+    SetToRedirectURL,
+    PassAsUrlParam,
+    PassInState
+  };
+
   void set_settings_group(const QString &settings_group);
   void set_type(const Type type);
-  void set_authorize_url(const QUrl &auth_url);
+  void set_authorize_url(const QUrl &authorize_url);
   void set_redirect_url(const QUrl &redirect_url);
   void set_access_token_url(const QUrl &access_token_url);
   void set_client_id(const QString &client_id);
   void set_client_secret(const QString &client_secret);
   void set_scope(const QString &scope);
   void set_use_local_redirect_server(const bool use_local_redirect_server);
-  void set_random_port(const bool random_port);
+  void set_port_type(const PortType port_type);
+  void set_use_pkce(const bool use_pkce);
 
   QString token_type() const { return token_type_; }
   QString access_token() const { return access_token_; }
@@ -74,22 +81,31 @@ class OAuthenticator : public QObject {
   void LoadSession();
   void ExternalAuthorizationUrlReceived(const QUrl &request_url);
 
+  // Requests a new access token with the refresh token, for when the server rejected the access token.
+  // Returns false if there is no refresh token, so the session can't be refreshed.
+  bool RefreshAccessToken();
+
  private:
   using Param = QPair<QString, QString>;
   using ParamList = QList<Param>;
 
   QString GrantType() const;
   void StartRefreshLoginTimer();
+  void ScheduleRefreshRetry();
+  void AbortReplies();
+  void AccessTokenRequestFailed(const bool refresh_token, const QString &error, const bool clear_session = false);
   QNetworkReply *CreateAccessTokenRequest(const ParamList &params, const bool refresh_token);
   void RequestAccessToken(const QString &code = QString(), const QUrl &redirect_url = QUrl());
   void RerefreshAccessToken();
   void AuthorizationUrlReceived(const QUrl &request_url, const QUrl &redirect_url);
+  QUrl EffectiveRedirectUrl() const;
 
  Q_SIGNALS:
   void Error(const QString &error);
-  void AuthenticationFinished(const bool success, const QString &error = QString());
+  void AuthenticationFinished(const bool success, const QString &error = QString(), const bool invalid_grant = false);
 
  private Q_SLOTS:
+  void RefreshLoginTimerTimeout();
   void RedirectArrived();
   void HandleSSLErrors(const QList<QSslError> &ssl_errors);
   void AccessTokenRequestFinished(QNetworkReply *reply, const bool refresh_token);
@@ -108,7 +124,10 @@ class OAuthenticator : public QObject {
   QString client_secret_;
   QString scope_;
   bool use_local_redirect_server_;
-  bool random_port_;
+  PortType port_type_;
+  bool use_pkce_;
+
+  QString state_;
 
   QString code_verifier_;
   QString code_challenge_;
@@ -120,6 +139,9 @@ class OAuthenticator : public QObject {
   qint64 login_time_;
   QString country_code_;
   quint64 user_id_;
+
+  bool refresh_in_progress_;
+  qint64 refresh_retry_interval_;
 
   QList<QNetworkReply*> replies_;
 };

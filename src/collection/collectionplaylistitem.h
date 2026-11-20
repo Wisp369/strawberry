@@ -34,7 +34,7 @@ class SqlRow;
 class CollectionPlaylistItem : public PlaylistItem {
  public:
   explicit CollectionPlaylistItem(const Song::Source source, const QUuid &uuid = QUuid());
-  explicit CollectionPlaylistItem(const Song &song);
+  explicit CollectionPlaylistItem(const Song &song, const bool signal = false);
 
   Song OriginalMetadata() const override { return song_; }
   void SetOriginalMetadata(const Song &song) override { song_ = song; }
@@ -43,12 +43,11 @@ class CollectionPlaylistItem : public PlaylistItem {
   bool IsLocalCollectionItem() const override { return song_.source() == Song::Source::Collection; }
 
   bool InitFromQuery(const SqlRow &query) override;
-  Song Reload() override;
 
   void SetArtManual(const QUrl &cover_url) override;
 
  protected:
-  QVariant DatabaseValue(const DatabaseColumn database_column) const override;
+  QVariant DatabaseValue(DatabaseColumn database_column) const override;
   Song DatabaseSongMetadata() const override { return Song(source_); }
 
  protected:

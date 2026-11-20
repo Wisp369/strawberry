@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -59,6 +59,7 @@
 #include <QTreeView>
 #include <QWhatsThis>
 #include <QStyledItemDelegate>
+#include <QStyle>
 #include <QStyleOptionViewItem>
 #include <QtEvents>
 #include <QLinearGradient>
@@ -207,6 +208,15 @@ QString PlaylistDelegateBase::displayText(const QVariant &value, const QLocale &
 QSize PlaylistDelegateBase::sizeHint(const QStyleOptionViewItem &option, const QModelIndex &idx) const {
 
   QSize size = QueuedItemDelegate::sizeHint(option, idx);
+
+  // Base the height on the font instead of the actual text.
+  // Characters missing from the font (e.g. "→") are drawn using a fallback font which can be taller, and since the playlist view uses uniform row heights, the first row would otherwise change the height of all rows.
+  QStyleOptionViewItem opt = option;
+  initStyleOption(&opt, idx);
+  opt.text = QStringLiteral("Ag");
+  const QStyle *style = opt.widget ? opt.widget->style() : QApplication::style();
+  size.setHeight(style->sizeFromContents(QStyle::CT_ItemViewItem, &opt, QSize(), opt.widget).height());
+
   if (size.height() < kMinHeight) size.setHeight(kMinHeight);
   return size;
 
@@ -371,20 +381,23 @@ QWidget *TextItemDelegate::createEditor(QWidget *parent, const QStyleOptionViewI
   return new QLineEdit(parent);
 }
 
-TagCompletionModel::TagCompletionModel(SharedPtr<CollectionBackend> backend, const Playlist::Column column, QObject *parent) : QStringListModel(parent) {
+QStringList TagCompleter::Values(SharedPtr<CollectionBackend> backend, const Playlist::Column column) {
 
-  QString col = database_column(column);
-  if (!col.isEmpty()) {
-    setStringList(backend->GetAll(col));
+  QStringList values;
+  const QString database_column = DatabaseColumn(column);
+  if (!database_column.isEmpty()) {
+    values = backend->GetAll(database_column);
   }
 
   if (QThread::currentThread() != backend->thread() && QThread::currentThread() != qApp->thread()) {
     backend->Close();
   }
 
+  return values;
+
 }
 
-QString TagCompletionModel::database_column(const Playlist::Column column) {
+QString TagCompleter::DatabaseColumn(const Playlist::Column column) {
 
   switch (column) {
     case Playlist::Column::Artist:          return u"artist"_s;
@@ -407,31 +420,23 @@ QString TagCompletionModel::database_column(const Playlist::Column column) {
 
 }
 
-static TagCompletionModel *InitCompletionModel(SharedPtr<CollectionBackend> backend, Playlist::Column column) {
-
-  return new TagCompletionModel(backend, column);
-
-}
-
 TagCompleter::TagCompleter(SharedPtr<CollectionBackend> backend, const Playlist::Column column, QLineEdit *editor) : QCompleter(editor), editor_(editor) {
 
-  QFuture<TagCompletionModel*> future = QtConcurrent::run(&InitCompletionModel, backend, column);
-  QFutureWatcher<TagCompletionModel*> *watcher = new QFutureWatcher<TagCompletionModel*>();
-  QObject::connect(watcher, &QFutureWatcher<TagCompletionModel*>::finished, this, &TagCompleter::ModelReady);
+  // Only the values are read in the other thread, the model is created here, owned by the completer, so it's not lost when the completer is deleted before the values are read, and it's in the thread of the completer.
+  QFuture<QStringList> future = QtConcurrent::run(&TagCompleter::Values, backend, column);
+  QFutureWatcher<QStringList> *watcher = new QFutureWatcher<QStringList>(this);
+  QObject::connect(watcher, &QFutureWatcher<QStringList>::finished, this, [this, watcher]() {
+    const QStringList values = watcher->result();
+    watcher->deleteLater();
+    ValuesReady(values);
+  });
   watcher->setFuture(future);
 
 }
 
-TagCompleter::~TagCompleter() {
-  delete model();
-}
+void TagCompleter::ValuesReady(const QStringList &values) {
 
-void TagCompleter::ModelReady() {
-
-  QFutureWatcher<TagCompletionModel*> *watcher = static_cast<QFutureWatcher<TagCompletionModel*>*>(sender());
-  TagCompletionModel *model = watcher->result();
-  watcher->deleteLater();
-  setModel(model);
+  setModel(new QStringListModel(values, this));
   setCaseSensitivity(Qt::CaseInsensitive);
   editor_->setCompleter(this);
 
@@ -516,6 +521,27 @@ void SongSourceDelegate::paint(QPainter *painter, const QStyleOptionViewItem &op
 
 RatingItemDelegate::RatingItemDelegate(QObject *parent) : PlaylistDelegateBase(parent) {}
 
+void RatingItemDelegate::set_mouse_over(const QModelIndex &idx, const QModelIndexList &selected_indexes, const QPoint pos) {
+
+  mouse_over_index_ = idx;
+  // The selection contains the cells of all columns, but only the rating cells are painted by this delegate, so only keep those, since this is called for every mouse move.
+  selected_indexes_.clear();
+  for (const QModelIndex &selected_index : selected_indexes) {
+    if (selected_index.column() == static_cast<int>(Playlist::Column::Rating)) {
+      selected_indexes_ << QPersistentModelIndex(selected_index);
+    }
+  }
+  mouse_over_pos_ = pos;
+
+}
+
+void RatingItemDelegate::set_mouse_out() {
+
+  mouse_over_index_ = QPersistentModelIndex();
+  selected_indexes_.clear();
+
+}
+
 void RatingItemDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &idx) const {
 
   // Draw the background
@@ -524,7 +550,7 @@ void RatingItemDelegate::paint(QPainter *painter, const QStyleOptionViewItem &op
   // Don't draw anything else if the user can't set the rating of this item
   if (!idx.data(Playlist::Role_CanSetRating).toBool()) return;
 
-  const bool hover = mouse_over_index_.isValid() && (mouse_over_index_ == idx || (selected_indexes_.contains(mouse_over_index_) && selected_indexes_.contains(idx)));
+  const bool hover = mouse_over_index_.isValid() && (mouse_over_index_ == idx || (selected_indexes_.contains(mouse_over_index_) && selected_indexes_.contains(QPersistentModelIndex(idx))));
 
   const float rating = (hover ? RatingPainter::RatingForPos(mouse_over_pos_, option.rect) : idx.data().toFloat());
 
