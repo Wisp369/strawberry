@@ -182,6 +182,7 @@ ContextView::ContextView(QWidget *parent)
   // Stopped
 
   label_stop_summary_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+  label_stop_summary_->setTextFormat(Qt::RichText);
 
   layout_stop_->setContentsMargins(0, 0, 0, 0);
   layout_stop_->addWidget(label_stop_summary_);
@@ -506,13 +507,6 @@ void ContextView::Stopped() {
 
 }
 
-void ContextView::Error() {
-
-  // Playback stopped because of an error, Playing() reschedules if playback starts again.
-  timer_synced_lyrics_->stop();
-
-}
-
 void ContextView::Seeked(const qint64 microseconds) {
 
   // Update the active line right away from the seek position, seeking is asynchronous, so the engine can still report the position before seeking.
@@ -562,6 +556,9 @@ void ContextView::SearchLyrics() {
 }
 
 void ContextView::FadeStopFinished() {
+
+  // A song can start while fading to the stopped cover, before its own cover is loaded, the song is still shown then.
+  if (song_playing_.is_valid()) return;
 
   widget_stacked_->setCurrentWidget(widget_stop_);
   NoSong();

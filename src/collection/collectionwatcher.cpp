@@ -58,7 +58,7 @@
 #include "utilities/lrcutils.h"
 #include "constants/timeconstants.h"
 #include "constants/filesystemconstants.h"
-#include "tagreader/tagreaderclient.h"
+#include "tagger/taggerclient.h"
 #include "collectiondirectory.h"
 #include "collectionbackend.h"
 #include "collectionwatcher.h"
@@ -115,13 +115,13 @@ const QStringList &ValidImageExtensions() {
 
 CollectionWatcher::CollectionWatcher(const Song::Source source,
                                      const SharedPtr<TaskManager> task_manager,
-                                     const SharedPtr<TagReaderClient> tagreader_client,
+                                     const SharedPtr<TaggerClient> tagger_client,
                                      const SharedPtr<CollectionBackend> backend,
                                      QObject *parent)
     : QObject(parent),
       source_(source),
       task_manager_(task_manager),
-      tagreader_client_(tagreader_client),
+      tagger_client_(tagger_client),
       backend_(backend),
 #if defined(Q_OS_LINUX)
       fs_watcher_(new FileSystemWatcherInotify(this)),
@@ -146,7 +146,7 @@ CollectionWatcher::CollectionWatcher(const Song::Source source,
       rescan_paused_(false),
       overflow_scan_pending_(false),
       total_watches_(0),
-      cue_parser_(new CueParser(tagreader_client, backend, this)),
+      cue_parser_(new CueParser(tagger_client, backend, this)),
       last_scan_time_(0) {
 
   setObjectName(source_ == Song::Source::Collection ? QLatin1String(QObject::metaObject()->className()) : QStringLiteral("%1%2").arg(Song::DescriptionForSource(source_), QLatin1String(QObject::metaObject()->className())));
@@ -273,6 +273,7 @@ void CollectionWatcher::ReloadSettings() {
 
   if (!monitor_ && was_monitoring_before) {
     fs_watcher_->Clear();
+    watched_paths_.clear();
   }
   else if (monitor_ && !was_monitoring_before) {
     // Add all directories to all QFileSystemWatchers again
@@ -1537,7 +1538,7 @@ bool CollectionWatcher::UpdateNonCueAssociatedSong(const QString &file,
   }
 
   Song song_on_disk(source_);
-  const TagReaderResult result = tagreader_client_->ReadFileBlocking(file, &song_on_disk);
+  const TaggerResult result = tagger_client_->ReadFileBlocking(file, &song_on_disk);
   if (result.success() && song_on_disk.is_valid()) {
     song_on_disk.set_source(source_);
     song_on_disk.set_directory_id(t->dir_id());
@@ -1575,7 +1576,7 @@ SongList CollectionWatcher::ScanNewFile(const QString &file, const QString &fing
   }
   else {  // It's a normal media file
     Song song(source_);
-    const TagReaderResult result = tagreader_client_->ReadFileBlocking(file, &song);
+    const TaggerResult result = tagger_client_->ReadFileBlocking(file, &song);
     if (result.success() && song.is_valid()) {
       song.set_source(source_);
       PerformEBUR128Analysis(song);
@@ -1787,6 +1788,7 @@ void CollectionWatcher::AddWatch(const CollectionDirectory &dir, const QString &
   // It's still mapped, so it's removed when it's scanned.
   if (!IsInsideLinkToParentDirectory(dir.path, path)) {
     fs_watcher_->AddPath(path);
+    watched_paths_.insert(path);
   }
   subdir_mapping_[path] = dir;
 
@@ -1797,10 +1799,22 @@ void CollectionWatcher::RemoveWatch(const CollectionDirectory &dir, const Collec
   const QStringList subdir_paths = subdir_mapping_.keys(dir);
   for (const QString &subdir_path : subdir_paths) {
     if (subdir_path != subdir.path) continue;
-    fs_watcher_->RemovePath(subdir_path);
+    RemoveWatchedPath(dir, subdir_path);
     subdir_mapping_.remove(subdir_path);
     break;
   }
+
+}
+
+void CollectionWatcher::RemoveWatchedPath(const CollectionDirectory &dir, const QString &path) {
+
+  // Only the paths which were added are removed, the file system watcher of Qt on macOS resolves the links of a path when removing it, so removing a directory in a link to a directory above it, which was not added, removed the watch of the directory it is.
+  if (!watched_paths_.remove(path)) return;
+
+  // A watched directory which was replaced by a link to a directory above it is not removed either, for the same reason, its watch was for the directory which doesn't exist anymore.
+  if (QFile::exists(path) && IsInsideLinkToParentDirectory(dir.path, path)) return;
+
+  fs_watcher_->RemovePath(path);
 
 }
 
@@ -1812,7 +1826,7 @@ void CollectionWatcher::RemoveDirectory(const CollectionDirectory &dir) {
   // Stop watching the directory's subdirectories
   const QStringList subdir_paths = subdir_mapping_.keys(dir);
   for (const QString &subdir_path : subdir_paths) {
-    fs_watcher_->RemovePath(subdir_path);
+    RemoveWatchedPath(dir, subdir_path);
     subdir_mapping_.remove(subdir_path);
   }
 
@@ -1931,12 +1945,20 @@ void CollectionWatcher::RestoreWatches() {
         existing_paths << path;
       }
     }
-    else {
+    // Like when removing a watch, only the paths which were added are removed.
+    else if (watched_paths_.remove(path)) {
       removed_paths << path;
     }
   }
-  fs_watcher_->RemovePaths(removed_paths);
-  fs_watcher_->AddPaths(existing_paths);
+  if (!removed_paths.isEmpty()) {
+    fs_watcher_->RemovePaths(removed_paths);
+  }
+  if (!existing_paths.isEmpty()) {
+    fs_watcher_->AddPaths(existing_paths);
+    for (const QString &path : std::as_const(existing_paths)) {
+      watched_paths_.insert(path);
+    }
+  }
 
 }
 

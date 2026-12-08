@@ -43,7 +43,7 @@ class QThread;
 class QTimer;
 
 class TaskManager;
-class TagReaderClient;
+class TaggerClient;
 class CollectionBackend;
 class FileSystemWatcherInterface;
 class CueParser;
@@ -54,7 +54,7 @@ class CollectionWatcher : public QObject {
  public:
   explicit CollectionWatcher(const Song::Source source,
                              const SharedPtr<TaskManager> task_manager,
-                             const SharedPtr<TagReaderClient> tagreader_client,
+                             const SharedPtr<TaggerClient> tagger_client,
                              const SharedPtr<CollectionBackend> backend,
                              QObject *parent = nullptr);
 
@@ -223,6 +223,7 @@ class CollectionWatcher : public QObject {
   static qint64 ArtAutomaticMtime(const QUrl &art_automatic);
   void AddWatch(const CollectionDirectory &dir, const QString &path);
   void RemoveWatch(const CollectionDirectory &dir, const CollectionSubdirectory &subdir);
+  void RemoveWatchedPath(const CollectionDirectory &dir, const QString &path);
   void RestoreWatches();
   static quint64 GetMtimeForPath(const QString &path);
   static QString ReadSyncedLyricsFromLrc(const QString &lrc_file);
@@ -278,7 +279,7 @@ class CollectionWatcher : public QObject {
   const Song::Source source_;
 
   const SharedPtr<TaskManager> task_manager_;
-  const SharedPtr<TagReaderClient> tagreader_client_;
+  const SharedPtr<TaggerClient> tagger_client_;
   const SharedPtr<CollectionBackend> backend_;
 
   QString device_name_;
@@ -286,6 +287,8 @@ class CollectionWatcher : public QObject {
   FileSystemWatcherInterface *fs_watcher_;
   QThread *original_thread_;
   QHash<QString, CollectionDirectory> subdir_mapping_;
+  // The paths which were added to the file system watcher, a mapped directory in a link to a directory above it is not watched.
+  QSet<QString> watched_paths_;
 
   // A list of words use to try to identify the (likely) best album cover art found in an directory to use as cover artwork.
   // e.g. using ["front", "cover"] would identify front.jpg and exclude back.jpg.

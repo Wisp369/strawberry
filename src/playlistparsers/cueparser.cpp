@@ -70,8 +70,8 @@ bool IsDataFile(const QString &file_type) {
 
 }  // namespace
 
-CueParser::CueParser(const SharedPtr<TagReaderClient> tagreader_client, const SharedPtr<CollectionBackendInterface> collection_backend, QObject *parent)
-    : ParserBase(tagreader_client, collection_backend, parent) {}
+CueParser::CueParser(const SharedPtr<TaggerClient> tagger_client, const SharedPtr<CollectionBackendInterface> collection_backend, QObject *parent)
+    : ParserBase(tagger_client, collection_backend, parent) {}
 
 QList<CueParser::CueEntry> CueParser::ParseEntries(QIODevice *device, const QDir &dir) {
 
@@ -149,15 +149,19 @@ QList<CueParser::CueEntry> CueParser::ParseEntries(QIODevice *device, const QDir
       // Ignore the rest of possible field types for now...
     } while (!(line = text_stream.readLine()).isNull());
 
+    // A FILE section without tracks at the end, like a FILE line followed by an empty line or a comment, has no tracks, but the tracks of the files before it are kept.
     if (line.isNull()) {
-      qLog(Warning) << "The .cue file from" << dir_path << "defines no tracks!";
-      return QList<CueEntry>();
+      if (entries.isEmpty()) {
+        qLog(Warning) << "The .cue file from" << dir_path << "defines no tracks!";
+      }
+      return entries;
     }
 
     // If this is a data file, all of its tracks will be ignored
     bool valid_file = !IsDataFile(file_type);
 
     QString track_type;
+    int track_number = -1;
     QString index;
     bool index_01 = false;
     // A FILE line in a track without INDEX 01, the track continues in this file when an INDEX follows, otherwise the track stays in the previous file, and the file is for the next TRACK.
@@ -188,7 +192,7 @@ QList<CueParser::CueEntry> CueParser::ParseEntries(QIODevice *device, const QDir
         // The beginning of another track's definition - we're saving the current one for later (if it's valid of course)
         // please note that the same code is repeated just after this 'do-while' loop
         if (valid_file && !index.isEmpty() && (track_type.isEmpty() || track_type.compare(QLatin1String(kAudioTrackType), Qt::CaseInsensitive) == 0)) {
-          entries.append(CueEntry(file, index, title, artist, album_artist, album, composer, album_composer, (genre.isEmpty() ? album_genre : genre), (date.isEmpty() ? album_date : date), disc));
+          entries.append(CueEntry(file, index, title, artist, album_artist, album, composer, album_composer, (genre.isEmpty() ? album_genre : genre), (date.isEmpty() ? album_date : date), disc, track_number));
         }
 
         // Clear the state
@@ -198,6 +202,11 @@ QList<CueParser::CueEntry> CueParser::ParseEntries(QIODevice *device, const QDir
         if (!line_additional.isEmpty()) {
           track_type = line_additional;
         }
+
+        // The number of the TRACK line is used, the tracks of a data file, like in a mixed mode CD, are not added, so the position of the track would be wrong.
+        bool track_number_ok = false;
+        track_number = line_value.toInt(&track_number_ok);
+        if (!track_number_ok || track_number <= 0) track_number = -1;
 
       }
       else if (line_name.compare(QLatin1String(kIndex), Qt::CaseInsensitive) == 0) {
@@ -267,7 +276,7 @@ QList<CueParser::CueEntry> CueParser::ParseEntries(QIODevice *device, const QDir
 
     // We didn't add the last song yet...
     if (valid_file && !index.isEmpty() && (track_type.isEmpty() || track_type.compare(QLatin1String(kAudioTrackType), Qt::CaseInsensitive) == 0)) {
-      entries.append(CueEntry(file, index, title, artist, album_artist, album, composer, album_composer, (genre.isEmpty() ? album_genre : genre), (date.isEmpty() ? album_date : date), disc));
+      entries.append(CueEntry(file, index, title, artist, album_artist, album, composer, album_composer, (genre.isEmpty() ? album_genre : genre), (date.isEmpty() ? album_date : date), disc, track_number));
     }
   }
 
@@ -331,7 +340,8 @@ ParserBase::LoadResult CueParser::Load(QIODevice *device, const QString &playlis
 
     // Overwrite the stuff, we may have read from the file or collection, using the current .cue metadata
 
-    song.set_track(i + 1);
+    // A TRACK line without a valid number gets the position of the track.
+    song.set_track(entry.track > 0 ? entry.track : i + 1);
 
     // The last TRACK for every FILE gets it's 'end' marker from the media file's length
     if (i + 1 < entries.size() && entries.at(i).file == entries.at(i + 1).file) {

@@ -42,13 +42,17 @@
 #include <QStackedWidget>
 #include <QStandardItemModel>
 #include <QStandardItem>
+#include <QWidget>
+#include <QApplication>
+#include <QMessageBox>
 
 #include "includes/shared_ptr.h"
 #include "core/song.h"
 #include "core/taskmanager.h"
+#include "core/settings.h"
 #include "core/musicstorage.h"
 #include "core/filesystemmusicstorage.h"
-#include "tagreader/tagreaderclient.h"
+#include "tagger/taggerclient.h"
 #include "organize/organizedialog.h"
 
 #ifdef Q_OS_UNIX
@@ -78,17 +82,17 @@ TEST(OrganizeDialogTest, DeletingWhileLoadingStopsLoading) {
   }
 
   // Reading all the songs takes as long as loading them.
-  SharedPtr<TagReaderClient> tagreader_client = make_shared<TagReaderClient>();
+  SharedPtr<TaggerClient> tagger_client = make_shared<TaggerClient>();
   QElapsedTimer timer_read;
   timer_read.start();
   for (const QString &filename : std::as_const(filenames)) {
     Song song;
-    ASSERT_TRUE(tagreader_client->ReadFileBlocking(filename, &song).success());
+    ASSERT_TRUE(tagger_client->ReadFileBlocking(filename, &song).success());
   }
   const qint64 read_msec = timer_read.elapsed();
 
   ASSERT_TRUE(QThreadPool::globalInstance()->waitForDone(10000));
-  OrganizeDialog *dialog = new OrganizeDialog(make_shared<TaskManager>(), tagreader_client);
+  OrganizeDialog *dialog = new OrganizeDialog(make_shared<TaskManager>(), tagger_client);
   ASSERT_TRUE(dialog->SetFilenames(filenames));
   QElapsedTimer timer_delete;
   timer_delete.start();
@@ -140,9 +144,9 @@ TEST(OrganizeDialogTest, DeletingWhileReadingWaitsForRead) {
     remaining_fifo_thread.join();
   });
 
-  SharedPtr<TagReaderClient> tagreader_client = make_shared<TagReaderClient>();
+  SharedPtr<TaggerClient> tagger_client = make_shared<TaggerClient>();
   ASSERT_TRUE(QThreadPool::globalInstance()->waitForDone(10000));
-  OrganizeDialog *dialog = new OrganizeDialog(make_shared<TaskManager>(), tagreader_client);
+  OrganizeDialog *dialog = new OrganizeDialog(make_shared<TaskManager>(), tagger_client);
   ASSERT_TRUE(dialog->SetFilenames(filenames));
 
   // Wait until the FIFO is being read.
@@ -196,8 +200,8 @@ class OrganizeDialogLoadTest : public ::testing::Test {
   void SetUp() override {
     ASSERT_TRUE(temp_dir_.isValid());
     ASSERT_TRUE(QDir().mkpath(temp_dir_.filePath(u"collection"_s)));
-    tagreader_client_ = make_shared<TagReaderClient>();
-    dialog_ = new OrganizeDialog(make_shared<TaskManager>(), tagreader_client_);
+    tagger_client_ = make_shared<TaggerClient>();
+    dialog_ = new OrganizeDialog(make_shared<TaskManager>(), tagger_client_);
     QStandardItem *item = new QStandardItem(u"Collection"_s);
     item->setData(QVariant::fromValue(SharedPtr<MusicStorage>(make_shared<FilesystemMusicStorage>(Song::Source::Collection, temp_dir_.filePath(u"collection"_s)))), MusicStorage::Role_Storage);
     destination_model_.appendRow(item);
@@ -222,9 +226,9 @@ class OrganizeDialogLoadTest : public ::testing::Test {
       const QString filename = temp_dir_.filePath(QStringLiteral("%1-%2.mp3").arg(name).arg(i));
       if (!QFile::copy(u":/audio/strawberry.mp3"_s, filename) || !QFile::setPermissions(filename, QFile::ReadOwner | QFile::WriteOwner)) return QStringList();
       Song song(Song::Source::LocalFile);
-      if (!tagreader_client_->ReadFileBlocking(filename, &song).success()) return QStringList();
+      if (!tagger_client_->ReadFileBlocking(filename, &song).success()) return QStringList();
       song.set_title(QStringLiteral("%1 %2").arg(name).arg(i));
-      if (!tagreader_client_->WriteFileBlocking(filename, song, TagReaderClient::SaveOption::Tags, SaveTagCoverData()).success()) return QStringList();
+      if (!tagger_client_->WriteFileBlocking(filename, song, TaggerClient::SaveOption::Tags, SaveTagCoverData()).success()) return QStringList();
       filenames << filename;
     }
     return filenames;
@@ -245,7 +249,7 @@ class OrganizeDialogLoadTest : public ::testing::Test {
   }
 
   QTemporaryDir temp_dir_;
-  SharedPtr<TagReaderClient> tagreader_client_;
+  SharedPtr<TaggerClient> tagger_client_;
   QStandardItemModel destination_model_;
   OrganizeDialog *dialog_ = nullptr;
   QListWidget *preview_ = nullptr;
@@ -276,7 +280,7 @@ TEST_F(OrganizeDialogLoadTest, SongsSetWhileLoadingReplaceLoadingFiles) {
   const QStringList files_b = CreateFiles(u"B"_s, 1);
   ASSERT_EQ(1, files_b.count());
   Song song_b(Song::Source::LocalFile);
-  ASSERT_TRUE(tagreader_client_->ReadFileBlocking(files_b.first(), &song_b).success());
+  ASSERT_TRUE(tagger_client_->ReadFileBlocking(files_b.first(), &song_b).success());
 
   ASSERT_TRUE(QThreadPool::globalInstance()->waitForDone(10000));
   dialog_->SetFilenames(files_a);
@@ -286,6 +290,88 @@ TEST_F(OrganizeDialogLoadTest, SongsSetWhileLoadingReplaceLoadingFiles) {
 
   EXPECT_EQ(QStringList() << u"B 0.mp3"_s, PreviewFilenames());
   EXPECT_EQ(u"preview_page"_s, preview_stack_->currentWidget()->objectName());
+
+}
+
+// Regression test: the songs of the files are loaded after the dialog was shown, and SetFilenames() always returned true, so when none of the files could be loaded, an empty dialog was shown instead of a warning.
+TEST_F(OrganizeDialogLoadTest, DialogIsClosedWhenNoSongsAreLoaded) {
+
+  // A file which doesn't exist any more can't be read.
+  const QString filename = temp_dir_.filePath(u"missing.mp3"_s);
+
+  ASSERT_TRUE(dialog_->SetFilenames(QStringList() << filename));
+  dialog_->show();
+  WaitForLoading();
+
+  EXPECT_FALSE(dialog_->isVisible());
+  QMessageBox *messagebox = dialog_->findChild<QMessageBox*>();
+  ASSERT_TRUE(messagebox);
+  EXPECT_TRUE(messagebox->isVisible());
+  EXPECT_EQ(QMessageBox::Warning, messagebox->icon());
+  messagebox->close();
+
+}
+
+// Without files, SetUrls() and SetFilenames() return false right away, so the dialog is not shown.
+TEST_F(OrganizeDialogLoadTest, NoFilesReturnsFalse) {
+
+  EXPECT_FALSE(dialog_->SetUrls(QList<QUrl>() << QUrl(u"https://example.com/song.mp3"_s)));
+  EXPECT_FALSE(dialog_->SetFilenames(QStringList()));
+
+}
+
+// Regression test: the copy to device dialog saved its size when OK or Cancel was clicked, only closing it didn't, so the dialog for organizing the collection got the size of the dialog for devices.
+TEST(OrganizeDialogTest, DeviceDialogDoesNotSaveGeometry) {
+
+  Settings().remove(u"OrganizeDialog/geometry"_s);
+
+  QWidget parentwindow;
+  QStandardItemModel destination_model;
+  SharedPtr<TaggerClient> tagger_client = make_shared<TaggerClient>();
+  OrganizeDialog dialog(make_shared<TaskManager>(), tagger_client, nullptr, &parentwindow);
+  dialog.SetDestinationModel(&destination_model, true);
+
+  dialog.reject();
+  EXPECT_FALSE(Settings().contains(u"OrganizeDialog/geometry"_s));
+
+  dialog.close();
+  EXPECT_FALSE(Settings().contains(u"OrganizeDialog/geometry"_s));
+
+  // The dialog for organizing the collection still saves it.
+  OrganizeDialog collection_dialog(make_shared<TaskManager>(), tagger_client, nullptr, &parentwindow);
+  collection_dialog.SetDestinationModel(&destination_model, false);
+  collection_dialog.reject();
+  EXPECT_TRUE(Settings().contains(u"OrganizeDialog/geometry"_s));
+
+}
+
+// Regression test: Copy to collection, Move to collection and organizing from a device showed an empty dialog when none of the songs could be organized, and organizing the collection showed the warning for copying to a device.
+TEST(OrganizeDialogTest, NoSongsWarningIsForDestination) {
+
+  QWidget parentwindow;
+  QStandardItemModel destination_model;
+  SharedPtr<TaggerClient> tagger_client = make_shared<TaggerClient>();
+  OrganizeDialog dialog(make_shared<TaskManager>(), tagger_client, nullptr, &parentwindow);
+
+  // Like Copy to collection with only streams, there are no files.
+  dialog.SetDestinationModel(&destination_model, false);
+  ASSERT_FALSE(dialog.SetUrls(QList<QUrl>() << QUrl(u"https://example.com/song.mp3"_s)));
+  dialog.ShowNoSongsWarning();
+  QMessageBox *messagebox = parentwindow.findChild<QMessageBox*>();
+  ASSERT_TRUE(messagebox);
+  EXPECT_FALSE(dialog.isVisible());
+  EXPECT_TRUE(messagebox->isVisible());
+  EXPECT_EQ(QMessageBox::Warning, messagebox->icon());
+  EXPECT_EQ(u"None of the selected songs were suitable for organizing"_s, messagebox->text());
+  delete messagebox;
+
+  dialog.SetDestinationModel(&destination_model, true);
+  ASSERT_FALSE(dialog.SetSongs(SongList()));
+  dialog.ShowNoSongsWarning();
+  messagebox = parentwindow.findChild<QMessageBox*>();
+  ASSERT_TRUE(messagebox);
+  EXPECT_EQ(u"None of the selected songs were suitable for copying to a device"_s, messagebox->text());
+  delete messagebox;
 
 }
 

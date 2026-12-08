@@ -56,6 +56,8 @@ constexpr int kMaxConcurrentSongsRequests = 1;
 constexpr int kMaxConcurrentArtistAlbumsRequests = 1;
 constexpr int kMaxConcurrentAlbumSongsRequests = 1;
 constexpr int kMaxConcurrentAlbumCoverRequests = 10;
+// The Spotify API returns an error for a search with a higher limit.
+constexpr int kMaxSearchPageSize = 50;
 constexpr int kFlushRequestsDelay = 200;
 }  // namespace
 
@@ -367,9 +369,23 @@ void SpotifyRequest::ArtistsSearch() {
 
 }
 
+int SpotifyRequest::SearchRequestLimit(const int search_limit, const int offset) {
+
+  if (search_limit <= 0) return 0;
+  if (offset >= search_limit) return -1;
+
+  // A higher search limit is requested in more pages.
+  return qMin(search_limit - offset, kMaxSearchPageSize);
+
+}
+
 void SpotifyRequest::AddArtistsSearchRequest(const int offset) {
 
-  AddArtistsRequest(offset, service_->artistssearchlimit());
+  // The next pages are only requested for the rest of the search limit, the service can return less than requested in a page.
+  const int limit = SearchRequestLimit(service_->artistssearchlimit(), offset);
+  if (limit < 0) return;
+
+  AddArtistsRequest(offset, limit);
 
 }
 
@@ -383,7 +399,10 @@ void SpotifyRequest::AlbumsSearch() {
 
 void SpotifyRequest::AddAlbumsSearchRequest(const int offset) {
 
-  AddAlbumsRequest(offset, service_->albumssearchlimit());
+  const int limit = SearchRequestLimit(service_->albumssearchlimit(), offset);
+  if (limit < 0) return;
+
+  AddAlbumsRequest(offset, limit);
 
 }
 
@@ -397,7 +416,10 @@ void SpotifyRequest::SongsSearch() {
 
 void SpotifyRequest::AddSongsSearchRequest(const int offset) {
 
-  AddSongsRequest(offset, service_->songssearchlimit());
+  const int limit = SearchRequestLimit(service_->songssearchlimit(), offset);
+  if (limit < 0) return;
+
+  AddSongsRequest(offset, limit);
 
 }
 
@@ -558,7 +580,8 @@ void SpotifyRequest::ArtistsFinishCheck(const int limit, const int offset, const
       AddArtistsRequest(0, limit, after_next);
     }
   }
-  else if (artists_received > 0 && (limit == 0 || limit > artists_received) && artists_received_ < artists_total_) {
+  // The next page of a search is also requested when the page is full, the pages are only requested for the search limit, see SearchRequestLimit().
+  else if (artists_received > 0 && (limit == 0 || limit > artists_received || type_ == Type::SearchArtists) && artists_received_ < artists_total_) {
     int offset_next = offset + artists_received;
     if (offset_next > 0 && offset_next < artists_total_) {
       if (type_ == Type::SearchArtists) AddArtistsSearchRequest(offset_next);
@@ -860,7 +883,7 @@ void SpotifyRequest::AlbumsFinishCheck(const Artist &artist, const int limit, co
 
   if (finished_) return;
 
-  if (albums_received > 0 && (limit == 0 || limit > albums_received)) {
+  if (albums_received > 0 && (limit == 0 || limit > albums_received || type_ == Type::SearchAlbums)) {
     int offset_next = offset + albums_received;
     if (offset_next > 0 && offset_next < albums_total) {
       switch (type_) {
@@ -1072,7 +1095,7 @@ void SpotifyRequest::SongsFinishCheck(const Artist &artist, const Album &album, 
 
   if (finished_) return;
 
-  if (songs_received > 0 && (limit == 0 || limit > songs_received)) {
+  if (songs_received > 0 && (limit == 0 || limit > songs_received || type_ == Type::SearchSongs)) {
     int offset_next = offset + songs_received;
     if (offset_next > 0 && offset_next < songs_total) {
       switch (type_) {

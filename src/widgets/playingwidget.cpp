@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2013-2021, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2013-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -274,10 +274,6 @@ void PlayingWidget::Stopped() {
 
 }
 
-void PlayingWidget::Error() {
-  active_ = false;
-}
-
 void PlayingWidget::SongChanged(const Song &song) {
 
   bool changed = (song.artist() != song_playing_.artist() || song.album() != song_playing_.album() || song.title() != song_playing_.title());
@@ -357,7 +353,12 @@ void PlayingWidget::SetHeight(int height) {
   update();
 
   if (height >= total_height_ - 5) visible_ = true;
-  if (height <= 5) visible_ = false;
+  if (height <= 5) {
+    visible_ = false;
+    // The fade to the current track is not continued while hidden, so the previous track is removed, otherwise it would be shown faded over the current track when shown again.
+    timeline_fade_->stop();
+    pixmap_previous_track_ = QPixmap();
+  }
 
   if (timeline_show_hide_->state() == QTimeLine::Running) {
     if (timeline_show_hide_->direction() == QTimeLine::Backward && enabled_ && active_) {
